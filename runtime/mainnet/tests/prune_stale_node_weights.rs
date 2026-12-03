@@ -281,3 +281,69 @@ fn bounded_scan_pages_through_live_entries() {
 		assert_eq!(live_left, 12);
 	});
 }
+
+#[test]
+fn sweeps_orphan_family_weights_without_child_entries() {
+	new_test_ext().execute_with(|| {
+		// Orphan family: ChildRegistrations and NodeWeightByChild are already gone,
+		// FamilyActiveChildren == 0, yet stale FamilyWeight entries lingered.
+		let orphan = account(90);
+		FamilyActiveChildren::<Runtime>::insert(&orphan, 0u32);
+		FamilyWeight::<Runtime>::insert(&orphan, 40_000u16);
+		FamilyWeightRaw::<Runtime>::insert(&orphan, 40_000u16);
+		FamilyFirstSeenBucket::<Runtime>::insert(&orphan, 100u32);
+
+		// Healthy family with active child: must NOT be touched.
+		let active_fam = account(91);
+		FamilyActiveChildren::<Runtime>::insert(&active_fam, 1u32);
+		FamilyWeight::<Runtime>::insert(&active_fam, 12_000u16);
+		FamilyWeightRaw::<Runtime>::insert(&active_fam, 12_000u16);
+
+		assert_ok!(Arion::prune_stale_node_weights(RuntimeOrigin::signed(admin()), 4, 50, 400));
+
+		assert!(!FamilyWeight::<Runtime>::contains_key(&orphan));
+		assert!(!FamilyWeightRaw::<Runtime>::contains_key(&orphan));
+		assert!(!FamilyFirstSeenBucket::<Runtime>::contains_key(&orphan));
+		assert_eq!(FamilyWeight::<Runtime>::get(&active_fam), 12_000);
+		assert_eq!(last_prune_event(), Some((0, 1)));
+	});
+}
+
+#[test]
+fn orphan_family_cursor_pages_through_live_families() {
+	new_test_ext().execute_with(|| {
+		use pallet_arion::FamilyWeightPruneCursor;
+		// 12 live families + 2 orphans: a scan budget of 5 must page cleanly via
+		// `FamilyWeightPruneCursor` and reset once the map ends.
+		for seed in 0u8..12u8 {
+			let f = AccountId32::new([seed.wrapping_add(150); 32]);
+			FamilyActiveChildren::<Runtime>::insert(&f, 1u32);
+			FamilyWeight::<Runtime>::insert(&f, 5_000u16);
+		}
+		let o1 = account(95);
+		let o2 = account(96);
+		for o in [&o1, &o2] {
+			FamilyActiveChildren::<Runtime>::insert(o, 0u32);
+			FamilyWeight::<Runtime>::insert(o, 30_000u16);
+		}
+
+		assert!(FamilyWeightPruneCursor::<Runtime>::get().is_none());
+		assert_ok!(Arion::prune_stale_node_weights(RuntimeOrigin::signed(admin()), 4, 4, 5));
+		assert!(FamilyWeightPruneCursor::<Runtime>::get().is_some());
+		for _ in 0..5 {
+			assert_ok!(Arion::prune_stale_node_weights(RuntimeOrigin::signed(admin()), 4, 4, 5));
+			if FamilyWeightPruneCursor::<Runtime>::get().is_none() {
+				break;
+			}
+		}
+		assert!(FamilyWeightPruneCursor::<Runtime>::get().is_none());
+		assert!(!FamilyWeight::<Runtime>::contains_key(&o1));
+		assert!(!FamilyWeight::<Runtime>::contains_key(&o2));
+		let live_left = (0u8..12u8)
+			.filter(|s| FamilyWeight::<Runtime>::contains_key(&AccountId32::new([s.wrapping_add(150); 32])))
+			.count();
+		assert_eq!(live_left, 12);
+	});
+}
+
+
