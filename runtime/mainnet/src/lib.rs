@@ -637,7 +637,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92023,
+	spec_version: 92024,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
@@ -678,9 +678,9 @@ parameter_types! {
 	pub const MaxNodeWeight: u16 = 50_000;
 	// Maximum family weight
 	pub const MaxFamilyWeight: u16 = 65_535;
-	// Aggregate family scoring range: 0 at 100 GiB, MaxFamilyScore at 1 PiB
+	// Linear family scoring range: hard zero below 100 GiB, proportional up to 200 TiB
 	pub const FamilyScoreFloorBytes: u128 = 100 * (1u128 << 30);
-	pub const FamilyScoreCeilBytes: u128 = 1u128 << 50;
+	pub const FamilyScoreCeilBytes: u128 = 200 * (1u128 << 40);
 	// Max achievable family score — strictly below MaxFamilyWeight (u16::MAX)
 	// so families can never sit saturated at the storage-type ceiling.
 	pub const MaxFamilyScore: u16 = 60_000;
@@ -688,18 +688,18 @@ parameter_types! {
 	pub const StaleChildBuckets: u32 = 4;
 	// EMA alpha for family weight (permille)
 	pub const FamilyWeightEmaAlphaPermille: u32 = 300;
-	// Maximum family weight delta per bucket
-	pub const MaxFamilyWeightDeltaPerBucket: u16 = 100;
+	// Maximum family weight delta per bucket (~30 min)
+	pub const MaxFamilyWeightDeltaPerBucket: u16 = 2_000;
 	// Newcomer grace period in buckets
 	pub const NewcomerGraceBuckets: u32 = 24;
 	// Newcomer floor weight
 	pub const NewcomerFloorWeight: u16 = 10;
 	// Bandwidth weight (permille)
-	pub const NodeBandwidthWeightPermille: u32 = 700;
+	pub const NodeBandwidthWeightPermille: u32 = 200;
 	// Storage weight (permille)
-	pub const NodeStorageWeightPermille: u32 = 300;
-	// Node score scale factor
-	pub const NodeScoreScale: u16 = 700;
+	pub const NodeStorageWeightPermille: u32 = 800;
+	// Node score scale factor (matches MaxNodeWeight for linear scaling)
+	pub const NodeScoreScale: u16 = 50_000;
 	// Strike penalty
 	pub const StrikePenalty: u16 = 50;
 	// Integrity fail penalty

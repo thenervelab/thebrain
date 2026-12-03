@@ -255,21 +255,20 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
             .saturating_add(T::DbWeight::get().writes((n as u64).saturating_mul(4)))
     }
 
-    /// Reads scale with `scan`: NodeWeightByChild iteration + NodeWeightLastBucket +
-    /// ChildRegistrations per scanned entry, plus a ChildRegistrations re-read and a
-    /// family lookup per pruned child, plus the cursor. Writes scale with `prune`
-    /// only: weight-trio removals (w:3) plus family sweep (w:3 worst case), plus the
-    /// cursor.
+    /// Reads scale with `scan` across both `NodeWeightByChild` and the residual
+    /// `FamilyWeight` orphan sweep (at most `scan` total iterations), plus two cursors.
+    /// Writes scale with `prune`: child weight-trio removals (w:3) + family weight-trio
+    /// removals (w:3, capped at `prune` total across both sweeps) + two cursors.
     fn prune_stale_node_weights(scan: u32, prune: u32) -> Weight {
-        Weight::from_parts(12_000_000, 0)
+        Weight::from_parts(15_000_000, 0)
             .saturating_add(Weight::from_parts(6_000_000, 0).saturating_mul(scan.into()))
             .saturating_add(T::DbWeight::get().reads(
-                2_u64
+                5_u64
                     .saturating_add((scan as u64).saturating_mul(3))
                     .saturating_add((prune as u64).saturating_mul(2)),
             ))
             .saturating_add(
-                T::DbWeight::get().writes(1_u64.saturating_add((prune as u64).saturating_mul(6))),
+                T::DbWeight::get().writes(2_u64.saturating_add((prune as u64).saturating_mul(6))),
             )
     }
 
@@ -439,15 +438,15 @@ impl WeightInfo for () {
     }
 
     fn prune_stale_node_weights(scan: u32, prune: u32) -> Weight {
-        Weight::from_parts(12_000_000, 0)
+        Weight::from_parts(15_000_000, 0)
             .saturating_add(Weight::from_parts(6_000_000, 0).saturating_mul(scan.into()))
             .saturating_add(RocksDbWeight::get().reads(
-                2_u64
+                5_u64
                     .saturating_add((scan as u64).saturating_mul(3))
                     .saturating_add((prune as u64).saturating_mul(2)),
             ))
             .saturating_add(
-                RocksDbWeight::get().writes(1_u64.saturating_add((prune as u64).saturating_mul(6))),
+                RocksDbWeight::get().writes(2_u64.saturating_add((prune as u64).saturating_mul(6))),
             )
     }
 

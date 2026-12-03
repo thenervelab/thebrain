@@ -422,3 +422,36 @@ fn family_recompute_pages_across_calls() {
 		);
 	});
 }
+
+#[test]
+fn multi_family_split_is_neutral() {
+	new_test_ext().execute_with(|| {
+		// Splitting 20 TiB across 4 distinct family accounts (5 TiB each) must earn the
+		// same combined score as 1 single family holding all 20 TiB — closing the
+		// multi-family Sybil premium that concave log2 scoring previously created.
+		let single_fam = account(150, 0);
+		let single_child = account(150, 1);
+		add_child(&single_fam, &single_child);
+		let mut pairs = vec![(single_child, quality(20 * TIB, 4 * TIB, 1000))];
+
+		let mut split_fams = Vec::new();
+		for i in 0..4u8 {
+			let fam = account(160 + i, 0);
+			let c = account(160 + i, 1);
+			add_child(&fam, &c);
+			pairs.push((c, quality(5 * TIB, TIB, 1000)));
+			split_fams.push(fam);
+		}
+		submit(pairs);
+
+		let single_score = raw(&single_fam) as u32;
+		let split_sum: u32 = split_fams.iter().map(|f| raw(f) as u32).sum();
+		assert!(single_score > 0);
+		let diff = single_score.abs_diff(split_sum);
+		assert!(
+			diff <= 4,
+			"multi-family split must not earn a premium: single={single_score}, 4x split={split_sum}"
+		);
+	});
+}
+

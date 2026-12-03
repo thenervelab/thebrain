@@ -112,7 +112,13 @@ impl NodeMetricsData {
 			return 0;
 		}
 		let owner = node_info.unwrap().owner;
-		let arion_weight = pallet_arion::FamilyWeight::<T>::get(owner);
+		// Match `get_total_family_weight()`: families with zero active children must not
+		// receive stale `FamilyWeight` emissions before storage cleanup sweeps them.
+		let arion_weight = if pallet_arion::FamilyActiveChildren::<T>::get(&owner) > 0 {
+			pallet_arion::FamilyWeight::<T>::get(&owner)
+		} else {
+			0
+		};
 		let total_arion_weight = pallet_arion::Pallet::<T>::get_total_family_weight();
 
 		if total_arion_weight == 0 {
