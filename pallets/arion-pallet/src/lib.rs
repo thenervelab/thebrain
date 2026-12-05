@@ -1286,11 +1286,23 @@ pub mod pallet {
 		ValueQuery,
 	>;
 
+	/// Upper bound on [`AdminAccounts`].
+	pub const MAX_ADMIN_ACCOUNTS: u32 = 16;
+
+	/// Accounts authorised as the runtime's Arion admin (the runtime wires its
+	/// `EnsureSignedBy` admin origins to this list). Kept in storage rather than
+	/// hardcoded so the key can be rotated by root via [`Pallet::set_admin_accounts`]
+	/// without a runtime upgrade. Stored sorted and deduplicated.
+	#[pallet::storage]
+	pub type AdminAccounts<T: Config> =
+		StorageValue<_, BoundedVec<T::AccountId, ConstU32<MAX_ADMIN_ACCOUNTS>>, ValueQuery>;
+
 	#[pallet::genesis_config]
 	#[derive(frame_support::DefaultNoBound)]
 	pub struct GenesisConfig<T: Config> {
 		pub base_child_deposit: Option<BalanceOf<T>>,
 		pub lockup_enabled: bool,
+		pub admin_accounts: Vec<T::AccountId>,
 	}
 
 	#[pallet::genesis_build]
@@ -1300,6 +1312,11 @@ pub mod pallet {
 				BaseChildDepositValue::<T>::put(deposit);
 			}
 			LockupEnabled::<T>::put(self.lockup_enabled);
+			if !self.admin_accounts.is_empty() {
+				let admins = Pallet::<T>::normalize_admins(self.admin_accounts.clone())
+					.expect("genesis: too many arion admin accounts");
+				AdminAccounts::<T>::put(admins);
+			}
 		}
 	}
 
@@ -1511,10 +1528,16 @@ pub mod pallet {
 			from: T::AccountId,
 			to: T::AccountId,
 		},
+		/// Root replaced the Arion admin account set.
+		AdminAccountsSet { admins: Vec<T::AccountId> },
 	}
 
 	#[pallet::error]
 	pub enum Error<T> {
+		/// More admin accounts than [`MAX_ADMIN_ACCOUNTS`].
+		TooManyAdminAccounts,
+		/// The admin account set must not be empty (that would lock out every admin call).
+		EmptyAdminAccounts,
 		/// Epoch is not strictly increasing.
 		EpochRegression,
 		/// Epoch already exists.
@@ -3819,6 +3842,36 @@ pub mod pallet {
 			}
 
 			Ok(())
+		}
+
+		/// Root: replace the Arion admin account set (key rotation without an upgrade).
+		///
+		/// The list is sorted and deduplicated before storing; it must be non-empty.
+		/// The input is bounded to [`MAX_ADMIN_ACCOUNTS`] at decode time, so an
+		/// oversized list is rejected before any work is done.
+		#[pallet::call_index(40)]
+		#[pallet::weight(T::DbWeight::get().writes(1))]
+		pub fn set_admin_accounts(
+			origin: OriginFor<T>,
+			admins: BoundedVec<T::AccountId, ConstU32<MAX_ADMIN_ACCOUNTS>>,
+		) -> DispatchResult {
+			ensure_root(origin)?;
+			ensure!(!admins.is_empty(), Error::<T>::EmptyAdminAccounts);
+			let admins = Self::normalize_admins(admins.into_inner())?;
+			AdminAccounts::<T>::put(&admins);
+			Self::deposit_event(Event::AdminAccountsSet { admins: admins.into_inner() });
+			Ok(())
+		}
+	}
+
+	impl<T: Config> Pallet<T> {
+		/// Sort + dedup an admin list and bound it to [`MAX_ADMIN_ACCOUNTS`].
+		pub fn normalize_admins(
+			mut admins: Vec<T::AccountId>,
+		) -> Result<BoundedVec<T::AccountId, ConstU32<MAX_ADMIN_ACCOUNTS>>, Error<T>> {
+			admins.sort();
+			admins.dedup();
+			BoundedVec::try_from(admins).map_err(|_| Error::<T>::TooManyAdminAccounts)
 		}
 	}
 }

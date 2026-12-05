@@ -475,3 +475,39 @@ impl<T: pallet_credits::Config> OnRuntimeUpgrade for InitAlphaPriceUpdatedAt<T> 
 		T::DbWeight::get().reads_writes(3, 1)
 	}
 }
+
+/// Seed `pallet_arion::AdminAccounts` with the admin key that used to be hardcoded in
+/// `ArionAdminMembers` (`5CVXqxb7mhFTtZVw5BJ8M2ujND9PFymSDxF8bkod6Sm4XJTW`), so admin
+/// origins keep working across the upgrade. After this, rotate with root
+/// `Arion::set_admin_accounts`. No-op once the storage is populated.
+pub struct SeedArionAdminAccounts<T>(sp_std::marker::PhantomData<T>);
+
+/// Raw public key of `5CVXqxb7mhFTtZVw5BJ8M2ujND9PFymSDxF8bkod6Sm4XJTW`.
+pub const LEGACY_ARION_ADMIN: [u8; 32] =
+	hex_literal::hex!("12ef6e514e80e9abb41db58632fb296eb5f9d97cf2ba791cfc45778186f3337d");
+
+impl<T: pallet_arion::Config<AccountId = AccountId>> OnRuntimeUpgrade for SeedArionAdminAccounts<T> {
+	fn on_runtime_upgrade() -> Weight {
+		if !pallet_arion::AdminAccounts::<T>::get().is_empty() {
+			return T::DbWeight::get().reads(1);
+		}
+		let admin: AccountId = LEGACY_ARION_ADMIN.into();
+		match pallet_arion::Pallet::<T>::normalize_admins(sp_std::vec![admin]) {
+			Ok(admins) => {
+				pallet_arion::AdminAccounts::<T>::put(admins);
+				log::info!(target: "runtime::migration", "SeedArionAdminAccounts: seeded legacy admin");
+			},
+			Err(_) => log::error!(target: "runtime::migration", "SeedArionAdminAccounts: seed failed"),
+		}
+		T::DbWeight::get().reads_writes(1, 1)
+	}
+
+	#[cfg(feature = "try-runtime")]
+	fn post_upgrade(_state: sp_std::vec::Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
+		frame_support::ensure!(
+			!pallet_arion::AdminAccounts::<T>::get().is_empty(),
+			"arion: AdminAccounts empty after seeding"
+		);
+		Ok(())
+	}
+}

@@ -117,12 +117,32 @@ parameter_types! {
 }
 
 pub struct ArionAdminMembers;
+/// Arion/bank admin set, read from `pallet_arion::AdminAccounts` so root can rotate
+/// it via `Arion::set_admin_accounts` without a runtime upgrade.
 impl frame_support::traits::SortedMembers<AccountId> for ArionAdminMembers {
 	fn sorted_members() -> Vec<AccountId> {
-		let account =
-			AccountId32::from_ss58check("5CVXqxb7mhFTtZVw5BJ8M2ujND9PFymSDxF8bkod6Sm4XJTW")
-				.expect("Invalid SS58 address");
-		vec![account]
+		// `EnsureSignedBy::try_successful_origin` uses the first member, falling back to
+		// the zero account (which `contains` rejects) when the set is empty. Benchmarks
+		// run on a bare genesis, so give them a real member there.
+		#[cfg(feature = "runtime-benchmarks")]
+		if pallet_arion::AdminAccounts::<Runtime>::get().is_empty() {
+			Self::add(&migrations::LEGACY_ARION_ADMIN.into());
+		}
+		// Stored sorted + deduplicated by `pallet_arion::normalize_admins`.
+		pallet_arion::AdminAccounts::<Runtime>::get().into_inner()
+	}
+
+	fn contains(who: &AccountId) -> bool {
+		pallet_arion::AdminAccounts::<Runtime>::get().binary_search(who).is_ok()
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn add(who: &AccountId) {
+		let mut admins = pallet_arion::AdminAccounts::<Runtime>::get().into_inner();
+		admins.push(who.clone());
+		if let Ok(admins) = pallet_arion::Pallet::<Runtime>::normalize_admins(admins) {
+			pallet_arion::AdminAccounts::<Runtime>::put(admins);
+		}
 	}
 }
 
@@ -637,7 +657,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92024,
+	spec_version: 92025,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
@@ -2431,6 +2451,7 @@ impl fp_rpc::ConvertTransaction<opaque::UncheckedExtrinsic> for TransactionConve
 type Migrations = (
 	migrations::ActivateMinerPaymentBank<Runtime>,
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
+	migrations::SeedArionAdminAccounts<Runtime>,
 );
 
 /// Block type as expected by this runtime.

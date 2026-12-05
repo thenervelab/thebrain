@@ -331,7 +331,7 @@ fn mainnet_genesis(
 			"balances": endowed_accounts.to_vec(),
 		},
 		"sudo": {
-			"key": Some(root_key)
+			"key": Some(root_key.clone())
 		},
 		"session": {
 			"keys": initial_authorities
@@ -371,6 +371,11 @@ fn mainnet_genesis(
 		// Whitelist the drawing pallets here or no miner payment ever succeeds.
 		"hippocampus": {
 			"requesters": vec![arion_account(), marketplace_account()],
+		},
+		// Admin origins read `pallet_arion::AdminAccounts`; a genesis chain never runs
+		// `SeedArionAdminAccounts`, so seed it here or every admin call is BadOrigin.
+		"arion": {
+			"adminAccounts": arion_admin_accounts(&root_key),
 		}
 	})
 }
@@ -443,7 +448,7 @@ fn testnet_genesis(
 			"balances": endowed_accounts.to_vec(),
 		},
 		"sudo": {
-			"key": Some(root_key)
+			"key": Some(root_key.clone())
 		},
 		"session": {
 			"keys": session_keys.clone(),
@@ -473,11 +478,26 @@ fn testnet_genesis(
 		// Whitelist the drawing pallets here or no miner payment ever succeeds.
 		"hippocampus": {
 			"requesters": vec![arion_account(), marketplace_account()],
+		},
+		// Admin origins read `pallet_arion::AdminAccounts`; a genesis chain never runs
+		// `SeedArionAdminAccounts`, so seed it here or every admin call is BadOrigin.
+		"arion": {
+			"adminAccounts": arion_admin_accounts(&root_key),
 		}
 	})
 }
 
 /// Sovereign account of the arion pallet, which draws miner settlements.
+/// Genesis Arion admins: the legacy admin key plus the chain's sudo key (so dev/local
+/// chains work with e.g. Alice). Rotate later with root `Arion::set_admin_accounts`.
+fn arion_admin_accounts(root_key: &AccountId) -> Vec<AccountId> {
+	let mut admins: Vec<AccountId> =
+		vec![hippius_mainnet_runtime::migrations::LEGACY_ARION_ADMIN.into(), root_key.clone()];
+	admins.sort();
+	admins.dedup();
+	admins
+}
+
 fn arion_account() -> AccountId {
 	pallet_arion::Pallet::<hippius_mainnet_runtime::Runtime>::account_id()
 }

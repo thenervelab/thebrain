@@ -8,7 +8,12 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Pinned: `ubuntu-latest` moved to ubuntu-26.04, whose newer GCC can't compile the
+    # RocksDB 8.1.1 bundled in librocksdb-sys 0.11 (missing <cstdint>).
+    runs-on: ubuntu-24.04
+    env:
+      # Belt and braces for the same RocksDB header bug on any newer compiler.
+      CXXFLAGS: -include cstdint
     steps:
       - name: Checkout repository
         uses: actions/checkout@v3
