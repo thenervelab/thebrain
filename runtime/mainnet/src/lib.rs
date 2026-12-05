@@ -117,12 +117,25 @@ parameter_types! {
 }
 
 pub struct ArionAdminMembers;
+/// Arion/bank admin set, read from `pallet_arion::AdminAccounts` so root can rotate
+/// it via `Arion::set_admin_accounts` without a runtime upgrade.
 impl frame_support::traits::SortedMembers<AccountId> for ArionAdminMembers {
 	fn sorted_members() -> Vec<AccountId> {
-		let account =
-			AccountId32::from_ss58check("5CVXqxb7mhFTtZVw5BJ8M2ujND9PFymSDxF8bkod6Sm4XJTW")
-				.expect("Invalid SS58 address");
-		vec![account]
+		// Stored sorted + deduplicated by `pallet_arion::normalize_admins`.
+		pallet_arion::AdminAccounts::<Runtime>::get().into_inner()
+	}
+
+	fn contains(who: &AccountId) -> bool {
+		pallet_arion::AdminAccounts::<Runtime>::get().contains(who)
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn add(who: &AccountId) {
+		let mut admins = pallet_arion::AdminAccounts::<Runtime>::get().into_inner();
+		admins.push(who.clone());
+		if let Ok(admins) = pallet_arion::Pallet::<Runtime>::normalize_admins(admins) {
+			pallet_arion::AdminAccounts::<Runtime>::put(admins);
+		}
 	}
 }
 
@@ -2431,6 +2444,7 @@ impl fp_rpc::ConvertTransaction<opaque::UncheckedExtrinsic> for TransactionConve
 type Migrations = (
 	migrations::ActivateMinerPaymentBank<Runtime>,
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
+	migrations::SeedArionAdminAccounts<Runtime>,
 );
 
 /// Block type as expected by this runtime.
