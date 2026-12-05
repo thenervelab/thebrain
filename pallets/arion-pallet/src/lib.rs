@@ -1083,6 +1083,11 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type NodeWeightPruneCursor<T: Config> = StorageValue<_, T::AccountId, OptionQuery>;
 
+	/// Last `FamilyWeight` key scanned by the orphan-family sweep in `prune_stale_node_weights`
+	/// (`None` = next call restarts from the beginning of the map).
+	#[pallet::storage]
+	pub type FamilyWeightPruneCursor<T: Config> = StorageValue<_, T::AccountId, OptionQuery>;
+
 	/// Last `FamilyActiveChildren` key visited by the family-weight recompute page
 	/// (`None` = next call restarts from the beginning of the map).
 	#[pallet::storage]
@@ -2328,18 +2333,18 @@ pub mod pallet {
 			v.min(u16::MAX as u128) as u16
 		}
 
-		/// Compute a family's weight by scoring its AGGREGATE contribution, not by summing
-		/// per-node scores. This makes the result invariant to how an operator splits the
-		/// same data across children: 1 node with 200 TB scores exactly like 200 nodes with
-		/// 1 TB each. Piling on empty/dust children adds nothing (zero bytes → zero effect).
+		/// Compute a family's weight by scoring its AGGREGATE contribution linearly, not by
+		/// concave per-node or per-family curves. This makes the score invariant to how an
+		/// operator splits data across children OR across distinct family accounts: 1 family
+		/// with 40 TiB scores the same as 40 families with 1 TiB each. Piling on empty/dust
+		/// children below [`Config::FamilyScoreFloorBytes`] adds nothing.
 		///
 		/// Only `Active` children whose quality was refreshed within
 		/// [`Config::StaleChildBuckets`] contribute; dark children decay out naturally.
 		///
-		/// The log2 blend is normalized over the useful range
-		/// [`Config::FamilyScoreFloorBytes`, `Config::FamilyScoreCeilBytes`] and scaled to
-		/// [`Config::MaxFamilyScore`] (< `MaxFamilyWeight`), so the storage-type ceiling is
-		/// unreachable: rankings never collapse into a saturated plateau.
+		/// Each byte component scales linearly up to [`Config::FamilyScoreCeilBytes`] and is
+		/// capped at [`Config::MaxFamilyScore`] (< `MaxFamilyWeight`), so the storage-type
+		/// ceiling is unreachable.
 		fn compute_family_weight_from_nodes(family: &T::AccountId, current_bucket: u32) -> u16 {
 			let children = FamilyChildren::<T>::get(family);
 			if children.is_empty() {
@@ -2349,15 +2354,17 @@ pub mod pallet {
 			// Aggregate raw quality over fresh, Active children. u128 saturating adds:
 			// even MaxChildrenPerFamily children reporting u128::MAX cannot overflow/panic.
 			let stale = T::StaleChildBuckets::get();
+			let floor = T::FamilyScoreFloorBytes::get();
+			let ceil = T::FamilyScoreCeilBytes::get().max(floor.saturating_add(1)).max(1);
 			let mut st_total: u128 = 0;
 			let mut bw_total: u128 = 0;
-			// Weighted uptime numerator: sum(uptime_i * bytes_i). Max per term is
-			// 1000 * u128::MAX which saturates safely; realistic values are far below.
+			let mut st_weight_sum: u128 = 0;
+			// Weighted uptime numerator: sum(uptime_i * min(bytes_i, ceil)).
 			let mut up_num: u128 = 0;
 			let mut up_plain_sum: u128 = 0;
 			let mut fresh_children: u128 = 0;
-			let mut strikes_total: u32 = 0;
-			let mut integrity_total: u32 = 0;
+			let mut strikes_total: u128 = 0;
+			let mut integrity_total: u128 = 0;
 			for c in children.iter() {
 				// The child's OWN registration must name the family whose list it
 				// was found under. `FamilyChildren` and `ChildRegistrations` are two
@@ -2379,63 +2386,50 @@ pub mod pallet {
 				}
 				let Some(q) = NodeQualityByChild::<T>::get(c) else { continue };
 				let up = q.uptime_permille.min(1000) as u128;
+				let b_w = q.shard_data_bytes.min(ceil);
 				st_total = st_total.saturating_add(q.shard_data_bytes);
 				bw_total = bw_total.saturating_add(q.bandwidth_bytes);
-				up_num = up_num.saturating_add(up.saturating_mul(q.shard_data_bytes));
+				st_weight_sum = st_weight_sum.saturating_add(b_w);
+				up_num = up_num.saturating_add(up.saturating_mul(b_w));
 				up_plain_sum = up_plain_sum.saturating_add(up);
 				fresh_children = fresh_children.saturating_add(1);
-				strikes_total = strikes_total.saturating_add(q.strikes);
-				integrity_total = integrity_total.saturating_add(q.integrity_fails);
+				strikes_total = strikes_total.saturating_add(q.strikes as u128);
+				integrity_total = integrity_total.saturating_add(q.integrity_fails as u128);
 			}
 			if fresh_children == 0 {
 				return 0;
 			}
 
 			// Uptime of the aggregate: byte-weighted when bytes exist, plain mean otherwise.
-			let uptime = if st_total > 0 {
-				(up_num / st_total).min(1000)
+			let uptime = if st_weight_sum > 0 {
+				(up_num / st_weight_sum).min(1000)
 			} else {
 				(up_plain_sum / fresh_children).min(1000)
 			};
 
-			// Normalize log2 of the aggregates over [floor, ceil]. All fixed-point 8.8
-			// (log2 * 256), so every value fits in u32 and products stay tiny for u128.
-			let lo_fx = Self::log2_fixed_u128(T::FamilyScoreFloorBytes::get().max(1)) as u128;
-			let hi_fx = Self::log2_fixed_u128(T::FamilyScoreCeilBytes::get().max(2)) as u128;
-			let den_fx = hi_fx.saturating_sub(lo_fx).max(1);
-			let component = |bytes: u128| -> u128 {
-				let v = Self::log2_fixed_u128(bytes.saturating_add(1)) as u128;
-				v.saturating_sub(lo_fx).min(den_fx)
-			};
+			// Linear scaling over [0, ceil], zeroed strictly below `floor` so dust
+			// accounts earn nothing while >= `floor` is strictly proportional to bytes
+			// (additive across both children and distinct family accounts).
+			let max_score = T::MaxFamilyScore::get().min(T::MaxFamilyWeight::get()) as u128;
+			let st_comp = Self::linear_byte_score(st_total, floor, ceil, max_score);
+			let bw_comp = Self::linear_byte_score(bw_total, floor, ceil, max_score);
 			let bw_w = T::NodeBandwidthWeightPermille::get().min(1000) as u128;
 			let st_w = T::NodeStorageWeightPermille::get().min(1000) as u128;
 			let denom_w = (bw_w + st_w).max(1);
-			// Max blend = den_fx * 1000; den_fx <= 127*256+255 (~32.7k) → max ~32.7M, fits u128.
-			let blend = component(bw_total)
+			let base = bw_comp
 				.saturating_mul(bw_w)
-				.saturating_add(component(st_total).saturating_mul(st_w))
+				.saturating_add(st_comp.saturating_mul(st_w))
 				/ denom_w;
-
-			// Scale to MaxFamilyScore. Max product = 32.7k * 60_000 (~2e9) — fits u128.
-			let max_score = T::MaxFamilyScore::get().min(T::MaxFamilyWeight::get()) as u128;
-			let base = blend.saturating_mul(max_score) / den_fx;
 
 			// Uptime multiplier, then penalties (same constants as per-node scoring).
 			//
-			// Penalties are averaged over the contributing children, not summed. Summing
-			// breaks the fragmentation invariance this function exists for: the base score
-			// is logarithmic in AGGREGATE bytes, so it is unchanged by splitting data across
-			// more children, but a summed penalty scales linearly with child count. The same
-			// 4 TiB carrying one strike per node would cost 1x the penalty as a single child
-			// and 4x as four, making fragmentation anything but neutral. Averaging keeps
-			// "one strike per node" costing the same regardless of how the data is split,
-			// while a single bad node among many correctly dilutes.
+			// Penalties are averaged over the contributing children, not summed, so
+			// splitting the same data across multiple children stays penalty-neutral.
 			let with_uptime = base.saturating_mul(uptime) / 1000u128;
-			let pen_total = (strikes_total as u128)
+			let pen_total = strikes_total
 				.saturating_mul(T::StrikePenalty::get() as u128)
 				.saturating_add(
-					(integrity_total as u128)
-						.saturating_mul(T::IntegrityFailPenalty::get() as u128),
+					integrity_total.saturating_mul(T::IntegrityFailPenalty::get() as u128),
 				);
 			// `fresh_children` is non-zero: the early return above covers the zero case.
 			let pen = pen_total / fresh_children;
@@ -2524,52 +2518,48 @@ pub mod pallet {
 			EpochAttestationCommitments::<T>::remove(epoch);
 		}
 
-		fn log2_fixed_u128(x: u128) -> u32 {
-			if x == 0 {
+		/// Map `bytes` linearly onto `[0, scale]` with saturation at `ceil` and a hard
+		/// zero below `floor`. Values `>= floor` receive at least `1` when `scale > 0`
+		/// so small honest miners above the floor never round down to zero.
+		fn linear_byte_score(bytes: u128, floor: u128, ceil: u128, scale: u128) -> u128 {
+			if bytes < floor || scale == 0 || ceil == 0 {
 				return 0;
 			}
-
-			let int_part = 127u32.saturating_sub(x.leading_zeros());
-
-			// Shift so the leading 1 sits at bit 8, exposing 8 fractional
-
-			// mantissa bits below it. Max result is 0x1FF (511).
-
-			let shifted = if int_part >= 8 {
-				(x >> (int_part - 8)) as u32
+			let clamped = bytes.min(ceil);
+			// Compute `(clamped * scale) / ceil` without u128 overflow even if `ceil`
+			// is configured near u128::MAX: `clamped = q * ceil + r` with `q <= 1`.
+			let scaled = if let Some(prod) = clamped.checked_mul(scale) {
+				prod / ceil
 			} else {
-				(x << (8 - int_part)) as u32
+				// `clamped <= ceil`, so `(clamped / (ceil / scale.max(1)))` stays bounded;
+				// shift both numerator and denominator right until `clamped * scale` fits.
+				let shift = (128u32.saturating_sub(clamped.leading_zeros()))
+					.saturating_add(128u32.saturating_sub(scale.leading_zeros()))
+					.saturating_sub(127);
+				let c_shr = clamped >> shift;
+				let ceil_shr = (ceil >> shift).max(1);
+				c_shr.saturating_mul(scale) / ceil_shr
 			};
-
-			let frac = shifted & 0xFF;
-
-			(int_part << 8) | frac
+			scaled.min(scale).max(1)
 		}
-		/// Deterministically compute a `u16` node weight from validator-reported metrics.
-		///
-		/// Uses concave `log2(1+x)` scoring to avoid “rich get richer” runaway.
-		fn compute_node_weight_from_quality(q: &NodeQuality) -> u16 {
-			// Concave scores in [0..127]
-			let bw_s = Self::log2_fixed_u128(q.bandwidth_bytes.saturating_add(1));
-			let st_s = Self::log2_fixed_u128(q.shard_data_bytes.saturating_add(1));
 
-			// Weighted blend scaled to u16 range, using permille weights.
-			// Multiply by NodeScoreScale BEFORE dividing by denom to
-			// preserve fractional precision (integer division last).
+		/// Deterministically compute a `u16` node weight from validator-reported metrics
+		/// using the same linear byte scaling as family scoring.
+		fn compute_node_weight_from_quality(q: &NodeQuality) -> u16 {
+			let floor = T::FamilyScoreFloorBytes::get();
+			let ceil = T::FamilyScoreCeilBytes::get().max(floor.saturating_add(1)).max(1);
+			let scale = T::NodeScoreScale::get().min(T::MaxNodeWeight::get()) as u128;
+			let bw_s = Self::linear_byte_score(q.bandwidth_bytes, floor, ceil, scale);
+			let st_s = Self::linear_byte_score(q.shard_data_bytes, floor, ceil, scale);
+
 			let bw_w = T::NodeBandwidthWeightPermille::get().min(1000) as u128;
 			let st_w = T::NodeStorageWeightPermille::get().min(1000) as u128;
 			let denom = (bw_w + st_w).max(1);
-			let weighted_sum = (bw_s as u128)
+			let score = bw_s
 				.saturating_mul(bw_w)
-				.saturating_add((st_s as u128).saturating_mul(st_w));
-			// Max weighted_sum = 127 * 1000 = 127_000.
-			// Max after scale  = 127_000 * 65_535 = ~8.3 billion — fits u128.
-			let scale = T::NodeScoreScale::get() as u128;
-			let mut score: u128 = weighted_sum.saturating_mul(scale) / (denom * 127);
-			if score > u16::MAX as u128 {
-				score = u16::MAX as u128;
-			}
-			let mut score_u16 = score as u16;
+				.saturating_add(st_s.saturating_mul(st_w))
+				/ denom;
+			let mut score_u16 = score.min(u16::MAX as u128) as u16;
 
 			// Uptime multiplier (permille)
 			let up = q.uptime_permille.min(1000) as u128;
@@ -3798,6 +3788,48 @@ pub mod pallet {
 					FamilyFirstSeenBucket::<T>::remove(family);
 					FamilyWeightRaw::<T>::remove(family);
 					FamilyWeight::<T>::remove(family);
+					families_pruned = families_pruned.saturating_add(1);
+				}
+			}
+
+			// Orphan-family sweep: also page through `FamilyWeight` directly to clear
+			// historical family entries whose `ChildRegistrations` were already removed
+			// before child-level pruning ran. Bounded by the remaining scan/prune budgets.
+			let fam_scan_budget = max_scan.saturating_sub(scanned);
+			let fam_prune_budget = max_children.saturating_sub(families_pruned);
+			if fam_scan_budget > 0 && fam_prune_budget > 0 {
+				let fam_iter = match FamilyWeightPruneCursor::<T>::get() {
+					Some(last) => FamilyWeight::<T>::iter_from(
+						FamilyWeight::<T>::hashed_key_for(&last),
+					),
+					None => FamilyWeight::<T>::iter(),
+				};
+				let mut orphan_families: Vec<T::AccountId> = Vec::new();
+				let mut fam_scanned: u32 = 0;
+				let mut last_fam: Option<T::AccountId> = None;
+				let mut stopped_on_prune_cap = false;
+				// `take` bounds storage iteration without an extra look-ahead read.
+				for (family, _w) in fam_iter.take(fam_scan_budget as usize) {
+					fam_scanned = fam_scanned.saturating_add(1);
+					last_fam = Some(family.clone());
+					if FamilyActiveChildren::<T>::get(&family) == 0 {
+						orphan_families.push(family);
+						if orphan_families.len() as u32 >= fam_prune_budget {
+							stopped_on_prune_cap = true;
+							break;
+						}
+					}
+				}
+				let fam_exhausted = !stopped_on_prune_cap && fam_scanned < fam_scan_budget;
+				if fam_exhausted {
+					FamilyWeightPruneCursor::<T>::kill();
+				} else if let Some(last) = last_fam {
+					FamilyWeightPruneCursor::<T>::put(last);
+				}
+				for family in orphan_families {
+					FamilyFirstSeenBucket::<T>::remove(&family);
+					FamilyWeightRaw::<T>::remove(&family);
+					FamilyWeight::<T>::remove(&family);
 					families_pruned = families_pruned.saturating_add(1);
 				}
 			}
