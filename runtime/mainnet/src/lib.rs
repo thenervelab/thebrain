@@ -121,12 +121,19 @@ pub struct ArionAdminMembers;
 /// it via `Arion::set_admin_accounts` without a runtime upgrade.
 impl frame_support::traits::SortedMembers<AccountId> for ArionAdminMembers {
 	fn sorted_members() -> Vec<AccountId> {
+		// `EnsureSignedBy::try_successful_origin` uses the first member, falling back to
+		// the zero account (which `contains` rejects) when the set is empty. Benchmarks
+		// run on a bare genesis, so give them a real member there.
+		#[cfg(feature = "runtime-benchmarks")]
+		if pallet_arion::AdminAccounts::<Runtime>::get().is_empty() {
+			Self::add(&migrations::LEGACY_ARION_ADMIN.into());
+		}
 		// Stored sorted + deduplicated by `pallet_arion::normalize_admins`.
 		pallet_arion::AdminAccounts::<Runtime>::get().into_inner()
 	}
 
 	fn contains(who: &AccountId) -> bool {
-		pallet_arion::AdminAccounts::<Runtime>::get().contains(who)
+		pallet_arion::AdminAccounts::<Runtime>::get().binary_search(who).is_ok()
 	}
 
 	#[cfg(feature = "runtime-benchmarks")]

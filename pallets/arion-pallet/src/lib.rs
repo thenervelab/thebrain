@@ -3846,17 +3846,18 @@ pub mod pallet {
 
 		/// Root: replace the Arion admin account set (key rotation without an upgrade).
 		///
-		/// The list is sorted and deduplicated before storing; it must be non-empty
-		/// and at most [`MAX_ADMIN_ACCOUNTS`] long.
+		/// The list is sorted and deduplicated before storing; it must be non-empty.
+		/// The input is bounded to [`MAX_ADMIN_ACCOUNTS`] at decode time, so an
+		/// oversized list is rejected before any work is done.
 		#[pallet::call_index(40)]
 		#[pallet::weight(T::DbWeight::get().writes(1))]
 		pub fn set_admin_accounts(
 			origin: OriginFor<T>,
-			admins: Vec<T::AccountId>,
+			admins: BoundedVec<T::AccountId, ConstU32<MAX_ADMIN_ACCOUNTS>>,
 		) -> DispatchResult {
 			ensure_root(origin)?;
 			ensure!(!admins.is_empty(), Error::<T>::EmptyAdminAccounts);
-			let admins = Self::normalize_admins(admins)?;
+			let admins = Self::normalize_admins(admins.into_inner())?;
 			AdminAccounts::<T>::put(&admins);
 			Self::deposit_event(Event::AdminAccountsSet { admins: admins.into_inner() });
 			Ok(())
