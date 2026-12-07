@@ -109,6 +109,15 @@ fn admin() -> AccountId {
 fn new_test_ext_at(now_ms: u64) -> sp_io::TestExternalities {
 	let t = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
 	let mut ext = sp_io::TestExternalities::new(t);
+	// Arion admin lives in storage now (rotatable); seed the legacy key for tests.
+	ext.execute_with(|| {
+		pallet_arion::AdminAccounts::<Runtime>::put(
+			pallet_arion::Pallet::<Runtime>::normalize_admins(vec![
+				hippius_mainnet_runtime::migrations::LEGACY_ARION_ADMIN.into(),
+			])
+			.unwrap(),
+		)
+	});
 	ext.execute_with(|| {
 		System::set_block_number(1);
 		pallet_timestamp::Now::<Runtime>::put(now_ms);
