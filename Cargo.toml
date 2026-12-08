@@ -15,6 +15,7 @@ members = [
     "primitives/rpc/*",
     "primitives/ext",
     "primitives/payment-math",
+    "primitives/pq",
     "client/evm-tracing",
     "client/rpc/*",
     "client/rpc-core/*",
