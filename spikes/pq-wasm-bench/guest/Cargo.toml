@@ -1,0 +1,14 @@
+[package]
+name = "pq-bench-guest"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+fips204 = { version = "*", default-features = false, features = ["ml-dsa-65"] }
+ml-dsa = { version = "*", default-features = false }
+ed25519-zebra = { version = "=4.0.3", default-features = false }
+rand_chacha = { version = "0.3", default-features = false }
+rand_core = { version = "0.6", default-features = false }
