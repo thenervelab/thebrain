@@ -77,14 +77,13 @@ fn insert_account_keys_into_keystore<TPublic: Public>(
 	if let Some(keystore) = key_store {
 		let _ = Keystore::insert(&*keystore, key_type, &seed_hex, &pub_key);
 	}
-	println!("++++++++++++++++++++++++++++++++++++++++++++++++  
-                AUTO GENERATED KEYS                                                                        
-                '{}' key inserted to keystore
-                Seed: {}
-                PublicKey: 0x{}
-                STORE THE KEYS SAFELY, NOT TO BE SHARED WITH ANYONE ELSE.
-    ++++++++++++++++++++++++++++++++++++++++++++++++   							
-            \n", key_name, seed_hex, hex::encode(pub_key));
+	// Never print the seed: stdout ends up in container and journald logs. The key is
+	// already in the keystore; only the public key is needed to register it.
+	println!(
+		"Auto-generated '{}' key inserted into the keystore. Public key: 0x{}",
+		key_name,
+		hex::encode(pub_key)
+	);
 }
 
 /// Inserts a key of type `ACCOUNT` into the keystore for development/testing.
