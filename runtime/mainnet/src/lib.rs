@@ -26,6 +26,10 @@ pub mod frontier_evm;
 pub mod impls;
 pub mod migrations;
 pub mod precompiles;
+pub mod signed_extensions;
+#[cfg(test)]
+mod fee_tests;
+pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;
 use sp_core::crypto::Ss58Codec;
@@ -657,7 +661,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92025,
+	spec_version: 92026,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
@@ -861,7 +865,10 @@ impl pallet_transaction_payment::Config for Runtime {
 	type OnChargeTransaction = CurrencyAdapter<Balances, impls::HippocampusFees<Runtime>>;
 	type OperationalFeeMultiplier = OperationalFeeMultiplier;
 	type WeightToFee = IdentityFee<Balance>;
-	type LengthToFee = IdentityFee<Balance>;
+	// Charge per encoded byte. Signatures are checked before fees are charged, so this
+	// prices large valid extrinsics (e.g. post-quantum signatures) but does not stop spam
+	// with invalid ones; that is handled by transaction-pool limits on the node.
+	type LengthToFee = frame_support::weights::ConstantMultiplier<Balance, TransactionByteFee>;
 	type FeeMultiplierUpdate = pallet_transaction_payment::ConstFeeMultiplier<FeeMultiplier>;
 	// type FeeMultiplierUpdate = TargetedFeeAdjustment<
 	// 	Self,
@@ -1681,7 +1688,7 @@ where
 			.saturating_sub(1);
 		let era = Era::mortal(period, current_block);
 		let extra = (
-			frame_system::CheckNonZeroSender::<Runtime>::new(),
+			CheckSender::<Runtime>::new(),
 			frame_system::CheckSpecVersion::<Runtime>::new(),
 			frame_system::CheckTxVersion::<Runtime>::new(),
 			frame_system::CheckGenesis::<Runtime>::new(),
@@ -2462,7 +2469,7 @@ pub type SignedBlock = generic::SignedBlock<Block>;
 pub type BlockId = generic::BlockId<Block>;
 /// The SignedExtension to the basic transaction logic.
 pub type SignedExtra = (
-	frame_system::CheckNonZeroSender<Runtime>,
+	CheckSender<Runtime>,
 	frame_system::CheckSpecVersion<Runtime>,
 	frame_system::CheckTxVersion<Runtime>,
 	frame_system::CheckGenesis<Runtime>,

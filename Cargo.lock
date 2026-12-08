@@ -4488,7 +4488,6 @@ dependencies = [
  "futures-timer",
  "hex",
  "hex-literal 0.4.1",
- "hippius-crypto-primitives",
  "hippius-mainnet-runtime",
  "hippius-primitives",
  "jsonrpsee 0.23.2",
