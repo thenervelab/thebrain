@@ -4587,6 +4587,7 @@ dependencies = [
  "frame-system 37.1.0",
  "frame-system-benchmarking",
  "frame-system-rpc-runtime-api",
+ "frame-try-runtime",
  "hex",
  "hex-literal 0.4.1",
  "hippius-crypto-primitives",

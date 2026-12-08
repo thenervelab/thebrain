@@ -45,6 +45,7 @@ frame-metadata-hash-extension = { workspace = true }
 frame-benchmarking = { workspace = true, optional = true }
 frame-election-provider-support = { workspace = true }
 frame-executive = { workspace = true }
+frame-try-runtime = { workspace = true, optional = true }
 frame-support = { workspace = true }
 frame-system = { workspace = true }
 frame-system-benchmarking = { workspace = true, optional = true }
@@ -215,6 +216,68 @@ runtime-benchmarks = [
 ]
 default = ["std", "with-rocksdb-weights", "evm-tracing"]
 local-testing = []
+try-runtime = [
+    "frame-try-runtime/try-runtime",
+    "fp-self-contained/try-runtime",
+    "frame-election-provider-support/try-runtime",
+    "frame-executive/try-runtime",
+    "frame-support/try-runtime",
+    "frame-system/try-runtime",
+    "pallet-account-profile/try-runtime",
+    "pallet-alpha-bridge/try-runtime",
+    "pallet-arion/try-runtime",
+    "pallet-assets/try-runtime",
+    "pallet-authorship/try-runtime",
+    "pallet-babe/try-runtime",
+    "pallet-bags-list/try-runtime",
+    "pallet-balances/try-runtime",
+    "pallet-base-fee/try-runtime",
+    "pallet-bittensor/try-runtime",
+    "pallet-bounties/try-runtime",
+    "pallet-calendar/try-runtime",
+    "pallet-child-bounties/try-runtime",
+    "pallet-collective/try-runtime",
+    "pallet-compute-scoring/try-runtime",
+    "pallet-credits/try-runtime",
+    "pallet-democracy/try-runtime",
+    "pallet-dynamic-fee/try-runtime",
+    "pallet-election-provider-multi-phase/try-runtime",
+    "pallet-elections-phragmen/try-runtime",
+    "pallet-ethereum/try-runtime",
+    "pallet-evm/try-runtime",
+    "pallet-evm-chain-id/try-runtime",
+    "pallet-execution-unit/try-runtime",
+    "pallet-grandpa/try-runtime",
+    "pallet-hippocampus/try-runtime",
+    "pallet-hotfix-sufficients/try-runtime",
+    "pallet-identity/try-runtime",
+    "pallet-im-online/try-runtime",
+    "pallet-indices/try-runtime",
+    "pallet-ip/try-runtime",
+    "pallet-marketplace/try-runtime",
+    "pallet-metagraph/try-runtime",
+    "pallet-multisig/try-runtime",
+    "pallet-nomination-pools/try-runtime",
+    "pallet-notifications/try-runtime",
+    "pallet-offences/try-runtime",
+    "pallet-preimage/try-runtime",
+    "pallet-proxy/try-runtime",
+    "pallet-randomness-collective-flip/try-runtime",
+    "pallet-rankings/try-runtime",
+    "pallet-registration/try-runtime",
+    "pallet-scheduler/try-runtime",
+    "pallet-session/try-runtime",
+    "pallet-staking/try-runtime",
+    "pallet-sudo/try-runtime",
+    "pallet-timestamp/try-runtime",
+    "pallet-transaction-payment/try-runtime",
+    "pallet-treasury/try-runtime",
+    "pallet-tx-pause/try-runtime",
+    "pallet-utility/try-runtime",
+    "pallet-utils/try-runtime",
+    "pallet-vesting/try-runtime",
+    "sp-runtime/try-runtime",
+]
 
 std = [
     "serde/std",
@@ -238,6 +301,7 @@ std = [
     "frame-support/std",
     "sp-storage/std",
     "frame-executive/std",
+    "frame-try-runtime?/std",
     "frame-system/std",
     "frame-system-rpc-runtime-api/std",
     "frame-system-benchmarking?/std",
