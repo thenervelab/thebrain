@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 [dependencies]
 fips204 = { version = "*", default-features = false, features = ["ml-dsa-65"] }
 ml-dsa = { version = "*", default-features = false }
+fips205 = { version = "=0.5.0", default-features = false, features = ["slh-dsa-sha2-128s", "slh-dsa-shake-128s", "slh-dsa-sha2-128f"] }
 ed25519-zebra = { version = "=4.0.3", default-features = false }
 rand_chacha = { version = "0.3", default-features = false }
 rand_core = { version = "0.6", default-features = false }

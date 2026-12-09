@@ -404,6 +404,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fips205"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a5a5dcc490a93ad15deabf0534af8b2b6e9d20e01e8066f6fcba4da7e316100"
+dependencies = [
+ "rand_core",
+ "sha2",
+ "sha3",
+ "zeroize",
+]
+
+[[package]]
 name = "form_urlencoded"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -837,6 +849,7 @@ version = "0.1.0"
 dependencies = [
  "ed25519-zebra",
  "fips204",
+ "fips205",
  "ml-dsa",
  "rand_chacha",
  "rand_core",

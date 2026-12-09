@@ -1,6 +1,6 @@
-# Spike: ML-DSA-65 verification cost in Wasm
+# Spike: PQ signature verification cost in Wasm (ML-DSA-65, SLH-DSA)
 
-Phase 0 of the post-quantum migration plan asks whether ML-DSA verification is cheap enough to run inside the runtime (Wasm), or whether we need a host function and a node release. This spike answers that for ML-DSA-65.
+Phase 0 of the post-quantum migration plan asks whether ML-DSA verification is cheap enough to run inside the runtime (Wasm), or whether we need a host function and a node release. This spike answers that for ML-DSA-65 and SLH-DSA (128s, 128f).
 
 It's a standalone workspace, outside the chain build.
 
@@ -8,11 +8,16 @@ It's a standalone workspace, outside the chain build.
 
 Measured 2026-12-08 on an Apple M-series laptop (aarch64), wasmtime 8.0.1 (the node's version) with cranelift `Speed` and no SIMD. That's the same engine settings the runtime runs under. Results are averaged over 10,000 verifications and stable to about 2% across runs.
 
-| Scheme | Crate | µs per verify | vs ed25519 |
-|---|---|---|---|
-| ed25519 (baseline) | `ed25519-zebra` 4.0.3 (what the node uses) | 48 | 1.0x |
-| ML-DSA-65 | `fips204` 0.5.0 | 82 | 1.7x |
-| ML-DSA-65 | RustCrypto `ml-dsa` 0.1.2 | 145 | 3.0x |
+| Scheme | Crate | µs per verify | vs ed25519 | Signature | Public key |
+|---|---|---|---|---|---|
+| ed25519 (baseline) | `ed25519-zebra` 4.0.3 (what the node uses) | 48 | 1.0x | 64 B | 32 B |
+| ML-DSA-65 | `fips204` 0.5.0 | 82 | 1.7x | 3,309 B | 1,952 B |
+| ML-DSA-65 | RustCrypto `ml-dsa` 0.1.2 | 146 | 3.0x | 3,309 B | 1,952 B |
+| SLH-DSA-SHA2-128s | `fips205` 0.5.0 | 658 | 13.6x | 7,856 B | 32 B |
+| SLH-DSA-SHAKE-128s | `fips205` 0.5.0 | 942 | 19.5x | 7,856 B | 32 B |
+| SLH-DSA-SHA2-128f | `fips205` 0.5.0 | 1,811 | 37.5x | 17,088 B | 32 B |
+
+The SLH-DSA rows were added 2026-12-09, on the same machine and settings, averaged over 1,000 verifications. Two runs agreed within 2%.
 
 ## What it means
 
@@ -24,8 +29,15 @@ Measured 2026-12-08 on an Apple M-series laptop (aarch64), wasmtime 8.0.1 (the n
 - **Not covered yet:**
   - Neither crate is audited.
   - The Wycheproof/ACVP/CCTV test-vector gate still needs building.
-  - SLH-DSA-128s isn't measured. It's expected to be much slower and is the case that most needs a number.
   - x86_64 validator hardware: absolute numbers will differ, though the ratios should broadly hold.
+
+### SLH-DSA
+
+- **It fits in Wasm as well, so no host function is needed.** SHA2-128s verifies in about 0.66 ms, so a 2-second block's compute budget still holds roughly 3,000 verifies, far above our transaction volume.
+- **Size, not CPU, is the real cost.** A 128s signature is 7,856 B, 2.4x ML-DSA-65's 3,309 B. With the Step 1 byte fee (`MILLIUNIT / 2` per byte), the signature alone adds about 3.9 HIPPIUS per transaction, against about 1.65 for ML-DSA-65. It also cuts the number of transactions per block, by size, to about 40% of ML-DSA's.
+- **The tiny public key (32 B) is its advantage.** An SLH-DSA key fits where an AccountId does today, while ML-DSA-65 needs 1,952 B on chain per registered key.
+- **SHA2 beats SHAKE by 1.4x in Wasm, and "f" is the wrong choice for us.** The 128f set signs faster but verifies 2.7x slower and doubles the signature size, and we verify far more often than we sign.
+- **The likely role is a backup scheme.** Its security rests only on hash functions, which makes it a hedge if lattice schemes break. It suits rare, high-value operations (sudo/multisig keys, recovery keys), with ML-DSA-65 for everyday accounts.
 
 ## Reproduce
 

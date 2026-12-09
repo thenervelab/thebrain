@@ -103,3 +103,36 @@ pub extern "C" fn bench_ed25519(n: u32) -> u32 {
 	let sig = unsafe { E_SIG.as_ref().unwrap() };
 	(0..n).filter(|_| vk.verify(sig, MSG).is_ok()).count() as u32
 }
+
+// ---- SLH-DSA (fips205) ----
+// Keygen and signing run once in `prepare_*` (slow for the "s" sets); only verify is timed.
+use fips205::traits::{Signer as _, Verifier as _};
+
+macro_rules! slh {
+	($m:ident, $pk:ident, $sig:ident, $prep:ident, $bench:ident) => {
+		static mut $pk: Option<fips205::$m::PublicKey> = None;
+		static mut $sig: [u8; fips205::$m::SIG_LEN] = [0; fips205::$m::SIG_LEN];
+
+		#[no_mangle]
+		pub extern "C" fn $prep() -> u32 {
+			let mut rng = ChaCha20Rng::seed_from_u64(2);
+			let (pk, sk) = fips205::$m::try_keygen_with_rng(&mut rng).unwrap();
+			let sig = sk.try_sign_with_rng(&mut rng, MSG, CTX, true).unwrap();
+			unsafe {
+				$pk = Some(pk);
+				$sig = sig;
+			}
+			fips205::$m::SIG_LEN as u32
+		}
+
+		#[no_mangle]
+		pub extern "C" fn $bench(n: u32) -> u32 {
+			let pk = unsafe { $pk.as_ref().unwrap() };
+			let sig = unsafe { &$sig };
+			(0..n).filter(|_| pk.verify(MSG, sig, CTX)).count() as u32
+		}
+	};
+}
+slh!(slh_dsa_sha2_128s, S2S_PK, S2S_SIG, prepare_slh_sha2_128s, bench_slh_sha2_128s);
+slh!(slh_dsa_shake_128s, SKS_PK, SKS_SIG, prepare_slh_shake_128s, bench_slh_shake_128s);
+slh!(slh_dsa_sha2_128f, S2F_PK, S2F_SIG, prepare_slh_sha2_128f, bench_slh_sha2_128f);

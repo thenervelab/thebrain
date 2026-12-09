@@ -14,14 +14,19 @@ fn main() {
 	let mut store = Store::new(&engine, ());
 	let instance = Instance::new(&mut store, &module, &[]).unwrap();
 
-	println!("{n} verifications each, wasmtime 8.0.1, cranelift speed, no SIMD\n");
-	println!("{:<28} {:>12} {:>10}", "scheme", "µs/verify", "vs ed25519");
+	println!("{n} verifications each (SLH-DSA: n/10), wasmtime 8.0.1, cranelift speed, no SIMD\n");
+	println!("{:<30} {:>12} {:>10}", "scheme", "µs/verify", "vs ed25519");
 	let mut base = 0.0;
 	for (name, label) in [
 		("ed25519", "ed25519 (ed25519-zebra)"),
 		("fips204", "ML-DSA-65 (fips204 0.5.0)"),
 		("mldsa", "ML-DSA-65 (ml-dsa 0.1.2)"),
+		("slh_sha2_128s", "SLH-DSA-SHA2-128s (fips205)"),
+		("slh_shake_128s", "SLH-DSA-SHAKE-128s (fips205)"),
+		("slh_sha2_128f", "SLH-DSA-SHA2-128f (fips205)"),
 	] {
+		// SLH-DSA verifies are ~10-100x slower; fewer iterations keep the run short.
+		let n = if name.starts_with("slh") { (n / 10).max(10) } else { n };
 		let prepare = instance
 			.get_typed_func::<(), u32>(&mut store, &format!("prepare_{name}"))
 			.unwrap();
@@ -35,6 +40,6 @@ fn main() {
 		if name == "ed25519" {
 			base = us;
 		}
-		println!("{label:<28} {us:>12.1} {:>9.1}x", us / base);
+		println!("{label:<30} {us:>12.1} {:>9.1}x", us / base);
 	}
 }
