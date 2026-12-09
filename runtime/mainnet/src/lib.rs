@@ -25,6 +25,8 @@ mod filters;
 pub mod frontier_evm;
 pub mod impls;
 pub mod migrations;
+#[cfg(test)]
+mod fee_free_tests;
 pub mod precompiles;
 // pub mod hippius_services;
 pub mod voter_bags;

@@ -52,6 +52,15 @@ pub mod crypto {
 }
 
 // All pallet logic is defined in its own module and must be annotated by the `pallet` attribute.
+/// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
+/// some compute, so a block of these calls is bounded by weight as well as by length.
+pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
+	use frame_support::traits::Get;
+	T::DbWeight::get()
+		.reads_writes(4, 4)
+		.saturating_add(frame_support::weights::Weight::from_parts(25_000_000, 0))
+}
+
 #[frame_support::pallet]
 pub mod pallet {
 	// Import various useful types required by all FRAME pallets.
@@ -274,7 +283,7 @@ pub mod pallet {
 	impl<T: Config> Pallet<T> {
 		/// Add a new authority account (only callable by sudo)
 		#[pallet::call_index(0)]
-		#[pallet::weight((0, Pays::No))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn add_authority(origin: OriginFor<T>, authority: T::AccountId) -> DispatchResult {
 			// Ensure only sudo can add authorities
 			ensure_root(origin)?;
@@ -296,7 +305,7 @@ pub mod pallet {
 
 		/// Remove an authority account (only callable by sudo)
 		#[pallet::call_index(1)]
-		#[pallet::weight((0, Pays::No))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn remove_authority(origin: OriginFor<T>, authority: T::AccountId) -> DispatchResult {
 			// Ensure only sudo can remove authorities
 			ensure_root(origin)?;
@@ -320,8 +329,8 @@ pub mod pallet {
 
 		/// Burn credits (only callable by authority accounts)
 		#[pallet::call_index(3)]
-		#[pallet::weight((0, Pays::No))]
-		pub fn burn(origin: OriginFor<T>, who: T::AccountId, amount: u128) -> DispatchResult {
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		pub fn burn(origin: OriginFor<T>, who: T::AccountId, amount: u128) -> DispatchResultWithPostInfo {
 			// Ensure the caller is an authority
 			let authority = ensure_signed(origin)?;
 			Self::ensure_is_authority(&authority)?;
@@ -337,30 +346,30 @@ pub mod pallet {
 
 			Self::deposit_event(Event::BurnedAccountCredits { who, amount });
 
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		// creates refferal for a user
 		#[pallet::call_index(4)]
-		#[pallet::weight((0, Pays::No))]
-		pub fn create_referral_code(origin: OriginFor<T>) -> DispatchResult {
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		pub fn create_referral_code(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
 			let creator = ensure_signed(origin)?;
 
 			Self::do_change_referral_code(creator)?;
 
 			// Self::deposit_event(Event::ReferralCodeCreated { creator, code });
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		// Changes the referral code of a user automatically
 		#[pallet::call_index(5)] // New call index, you can choose your own
-		#[pallet::weight((0, Pays::No))]
-		pub fn change_referral_code(origin: OriginFor<T>) -> DispatchResult {
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		pub fn change_referral_code(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			Self::do_change_referral_code(who)?;
 
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Mark a locked credit as fulfilled by providing a transaction hash
@@ -369,13 +378,13 @@ pub mod pallet {
 		/// - `locked_credit_id`: The ID of the locked credit to mark as fulfilled
 		/// - `tx_hash`: The transaction hash proving fulfillment
 		#[pallet::call_index(6)]
-		#[pallet::weight((0, Pays::No))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn fulfill_locked_credits(
 			origin: OriginFor<T>,
 			locked_credit_id: u64,
 			account_id: T::AccountId,
 			tx_hash: Vec<u8>,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			// Ensure the caller is an authority
 			let authority = ensure_signed(origin)?;
 			Self::ensure_is_authority(&authority)?;
@@ -411,16 +420,16 @@ pub mod pallet {
 				tx_hash,
 			});
 
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		#[pallet::call_index(7)]
-		#[pallet::weight((0, Pays::No))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn set_lock_period(
 			origin: OriginFor<T>,
 			start_block: u32,
 			end_block: u32,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			// Ensure the caller is an authority
 			let authority = ensure_signed(origin)?;
 			Self::ensure_is_authority(&authority)?;
@@ -434,13 +443,13 @@ pub mod pallet {
 				end_block: end_block.into(),
 			});
 
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Set the minimum lock amount (only callable by authorized accounts)
 		#[pallet::call_index(8)]
-		#[pallet::weight((0, Pays::No))]
-		pub fn set_min_lock_amount(origin: OriginFor<T>, amount: u128) -> DispatchResult {
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		pub fn set_min_lock_amount(origin: OriginFor<T>, amount: u128) -> DispatchResultWithPostInfo {
 			// Ensure the caller is an authorized account
 			let authority = ensure_signed(origin)?;
 			Self::ensure_is_authority(&authority)?;
@@ -451,13 +460,13 @@ pub mod pallet {
 			// Deposit an event
 			Self::deposit_event(Event::MinLockAmountSet { amount, who: authority });
 
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Set the alpha price (only callable by authorized accounts)
 		#[pallet::call_index(9)]
-		#[pallet::weight((0, Pays::No))]
-		pub fn set_alpha_price(origin: OriginFor<T>, price: u128) -> DispatchResult {
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		pub fn set_alpha_price(origin: OriginFor<T>, price: u128) -> DispatchResultWithPostInfo {
 			let authority = ensure_signed(origin)?;
 			Self::ensure_is_authority(&authority)?;
 
@@ -474,7 +483,7 @@ pub mod pallet {
 
 			Self::deposit_event(Event::AlphaPriceSet { price: new_price, who: authority });
 
-			Ok(())
+			Ok(Pays::No.into())
 		}
 	}
 
