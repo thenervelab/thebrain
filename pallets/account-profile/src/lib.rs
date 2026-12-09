@@ -414,7 +414,7 @@ pub mod pallet {
 			signature: Vec<u8>,
 			public_key: Vec<u8>,
 			node_id_hex: Vec<u8>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 
 			// Get the main account if this is a proxy, otherwise use the account itself
@@ -486,7 +486,7 @@ pub mod pallet {
 
 			// Emit an event (optional)
 			Self::deposit_event(Event::AccountProfileSet(who));
-			Ok(Pays::No.into())
+			Ok(())
 		}
 	}
 

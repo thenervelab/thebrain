@@ -352,24 +352,24 @@ pub mod pallet {
 		// creates refferal for a user
 		#[pallet::call_index(4)]
 		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
-		pub fn create_referral_code(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
+		pub fn create_referral_code(origin: OriginFor<T>) -> DispatchResult {
 			let creator = ensure_signed(origin)?;
 
 			Self::do_change_referral_code(creator)?;
 
 			// Self::deposit_event(Event::ReferralCodeCreated { creator, code });
-			Ok(Pays::No.into())
+			Ok(())
 		}
 
 		// Changes the referral code of a user automatically
 		#[pallet::call_index(5)] // New call index, you can choose your own
 		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
-		pub fn change_referral_code(origin: OriginFor<T>) -> DispatchResultWithPostInfo {
+		pub fn change_referral_code(origin: OriginFor<T>) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 
 			Self::do_change_referral_code(who)?;
 
-			Ok(Pays::No.into())
+			Ok(())
 		}
 
 		/// Mark a locked credit as fulfilled by providing a transaction hash

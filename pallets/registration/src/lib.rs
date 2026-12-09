@@ -689,7 +689,7 @@ pub mod pallet {
 			Libp2pMainIdentity::<T>::insert(node_id.clone(), (main_key_type, main_public_key));
 
 			Self::deposit_event(Event::MainNodeRegistered { node_id });
-			Ok(Pays::No.into())
+			Ok(().into())
 		}
 
 		#[pallet::call_index(3)]
@@ -820,7 +820,7 @@ pub mod pallet {
 			// Call the existing unregister logic
 			Self::do_set_node_status_degraded_or_unregister(node_id);
 
-			Ok(Pays::No.into())
+			Ok(().into())
 		}
 
 		#[pallet::call_index(11)]
@@ -860,7 +860,7 @@ pub mod pallet {
 
 			Self::deposit_event(Event::NodeOwnerSwapped { node_id, new_owner });
 
-			Ok(Pays::No.into())
+			Ok(().into())
 		}
 
 		#[pallet::call_index(12)]
