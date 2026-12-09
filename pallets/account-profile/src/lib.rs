@@ -7,6 +7,17 @@ mod mock;
 mod tests;
 
 pub use pallet::*;
+/// HIP-01: any SN75 permit holder can register a `Validator` node, so a node type check alone is
+/// not trust. A validator-gated call is refunded only for the Hippius-operated validators
+/// ([`pallet_utils::TRUSTED_VALIDATORS`]), checking both the signer and the account it acts for.
+pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode) -> frame_support::dispatch::Pays {
+	if pallet_utils::is_trusted_validator(who) || pallet_utils::is_trusted_validator(main_account) {
+		frame_support::dispatch::Pays::No
+	} else {
+		frame_support::dispatch::Pays::Yes
+	}
+}
+
 
 /// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
 /// some compute, so a block of these calls is bounded by weight as well as by length.
@@ -185,8 +196,8 @@ pub mod pallet {
 			UserPublicStorage::<T>::insert(&who, stripped_item.clone());
 
 			// Emit an event
-			Self::deposit_event(Event::PublicItemSet(who, stripped_item));
-			Ok(Pays::No.into())
+			Self::deposit_event(Event::PublicItemSet(who.clone(), stripped_item));
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Set a hex-encoded string in the private storage
@@ -225,8 +236,8 @@ pub mod pallet {
 			UserPrivateStorage::<T>::insert(&who, stripped_item.clone());
 
 			// Emit an event
-			Self::deposit_event(Event::PrivateItemSet(who, stripped_item));
-			Ok(Pays::No.into())
+			Self::deposit_event(Event::PrivateItemSet(who.clone(), stripped_item));
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Set a unique username for the user
@@ -275,7 +286,7 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::UsernameSet(account, username));
-			Ok(Pays::No.into())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Set the Data Public Key for an account
@@ -319,7 +330,7 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::DataPublicKeySet(account));
-			Ok(Pays::No.into())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		#[pallet::call_index(4)]
@@ -362,7 +373,7 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::MessagePublicKeySet(account));
-			Ok(Pays::No.into())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Update the account profile for the user.
@@ -401,7 +412,7 @@ pub mod pallet {
 
 			// Emit an event (optional)
 			Self::deposit_event(Event::AccountProfileUpdated(account));
-			Ok(Pays::No.into())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		#[pallet::call_index(6)]

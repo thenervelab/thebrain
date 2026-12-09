@@ -96,6 +96,17 @@ use sp_runtime::{
     RuntimeDebug, SaturatedConversion,
 };
 
+/// HIP-01: any SN75 permit holder can register a `Validator` node, so a node type check alone is
+/// not trust. A validator-gated call is refunded only for the Hippius-operated validators
+/// ([`pallet_utils::TRUSTED_VALIDATORS`]), checking both the signer and the account it acts for.
+pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode) -> frame_support::dispatch::Pays {
+    if pallet_utils::is_trusted_validator(who) || pallet_utils::is_trusted_validator(main_account) {
+        frame_support::dispatch::Pays::No
+    } else {
+        frame_support::dispatch::Pays::Yes
+    }
+}
+
 #[frame_support::pallet]
 pub mod pallet {
     use super::*;
@@ -2835,14 +2846,14 @@ pub mod pallet {
             );
 
             Self::do_deregister_child(&who, child, /* force = */ true)?;
-            Ok(Pays::No.into())
+            Ok(crate::validator_fee(&who, &who).into())
         }
 
         /// Claim (unbond) the deposit for a deregistered child
         /// after the unbonding period.
         #[pallet::call_index(13)]
         #[pallet::weight((<T as pallet::Config>::WeightInfo::claim_unbonded(), Pays::Yes))]
-        pub fn claim_unbonded(origin: OriginFor<T>, child: T::AccountId) -> DispatchResult {
+        pub fn claim_unbonded(origin: OriginFor<T>, child: T::AccountId) -> DispatchResultWithPostInfo {
             let who = ensure_signed(origin)?;
 
             let reg = ChildRegistrations::<T>::get(&child).ok_or(Error::<T>::ChildNotRegistered)?;
@@ -2892,7 +2903,9 @@ pub mod pallet {
                 node_id: reg.node_id,
                 amount,
             });
-            Ok(())
+            // Refunded on success: only the family can claim, once, after unbonding, so a family
+            // whose free balance is all reserved can still get its deposit back.
+            Ok(Pays::No.into())
         }
 
         // --- PR-I3 audit-stats --------------------------------------------

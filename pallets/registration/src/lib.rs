@@ -15,6 +15,17 @@ pub trait ProxyTypeCompat {
 	fn is_non_transfer(&self) -> bool;
 	fn is_any(&self) -> bool;
 }
+/// HIP-01: any SN75 permit holder can register a `Validator` node, so a node type check alone is
+/// not trust. A validator-gated call is refunded only for the Hippius-operated validators
+/// ([`pallet_utils::TRUSTED_VALIDATORS`]), checking both the signer and the account it acts for.
+pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode) -> frame_support::dispatch::Pays {
+	if pallet_utils::is_trusted_validator(who) || pallet_utils::is_trusted_validator(main_account) {
+		frame_support::dispatch::Pays::No
+	} else {
+		frame_support::dispatch::Pays::Yes
+	}
+}
+
 
 /// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
 /// some compute, so a block of these calls is bounded by weight as well as by length.
@@ -905,7 +916,7 @@ pub mod pallet {
 			}
 			TemporaryDeregistrationReports::<T>::insert(&main_account, existing_reports);
 
-			Ok(Pays::No.into())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Ban or unban an account from registering nodes

@@ -39,6 +39,17 @@ use sp_staking::StakingInterface;
 use sp_std::{collections::btree_map::BTreeMap, prelude::*};
 
 pub use pallet::*;
+/// HIP-01: any SN75 permit holder can register a `Validator` node, so a node type check alone is
+/// not trust. A validator-gated call is refunded only for the Hippius-operated validators
+/// ([`pallet_utils::TRUSTED_VALIDATORS`]), checking both the signer and the account it acts for.
+pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode) -> frame_support::dispatch::Pays {
+	if pallet_utils::is_trusted_validator(who) || pallet_utils::is_trusted_validator(main_account) {
+		frame_support::dispatch::Pays::No
+	} else {
+		frame_support::dispatch::Pays::Yes
+	}
+}
+
 
 /// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
 /// some compute, so a block of these calls is bounded by weight as well as by length.
@@ -1298,6 +1309,9 @@ pub mod pallet {
 	/// Upper bound on [`AdminAccounts`].
 	pub const MAX_ADMIN_ACCOUNTS: u32 = 16;
 
+	/// Upper bound on entries in one `update_multiple_user_file_sizes` call.
+	pub const MAX_USER_FILE_SIZE_UPDATES_PER_CALL: u32 = 1_000;
+
 	/// Accounts authorised as the runtime's Arion admin (the runtime wires its
 	/// `EnsureSignedBy` admin origins to this list). Kept in storage rather than
 	/// hardcoded so the key can be rotated by root via [`Pallet::set_admin_accounts`]
@@ -1635,6 +1649,8 @@ pub mod pallet {
 		FreeChildSlotsPerFamilyTooLarge,
 		/// Batch/staleness parameters for `prune_stale_node_weights` are out of bounds.
 		InvalidNodeWeightPruneBatch,
+		/// More than [`MAX_USER_FILE_SIZE_UPDATES_PER_CALL`] entries in `update_multiple_user_file_sizes`.
+		TooManyUserFileSizeUpdates,
 	}
 
 	impl<T: Config> Pallet<T> {
@@ -3142,7 +3158,7 @@ pub mod pallet {
 				unbonding_end,
 				cooldown_end,
 			});
-			Ok(Pays::No.into())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Claim (unbond) the deposit for a deregistered child after the unbonding period.
@@ -3150,7 +3166,7 @@ pub mod pallet {
 		/// Note: this does NOT bypass cooldown; cooldown is enforced on `register_child`.
 		#[pallet::call_index(13)]
 		#[pallet::weight((<T as pallet::Config>::WeightInfo::claim_unbonded(), Pays::Yes))]
-		pub fn claim_unbonded(origin: OriginFor<T>, child: T::AccountId) -> DispatchResult {
+		pub fn claim_unbonded(origin: OriginFor<T>, child: T::AccountId) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			let reg = ChildRegistrations::<T>::get(&child).ok_or(Error::<T>::ChildNotRegistered)?;
@@ -3189,7 +3205,9 @@ pub mod pallet {
 				node_id: reg.node_id,
 				amount,
 			});
-			Ok(())
+			// Refunded on success: only the family can claim, once, after unbonding, so a family
+			// whose free balance is all reserved can still get its deposit back.
+			Ok(Pays::No.into())
 		}
 
 		/// Submit validator-observed per-node quality metrics and let the pallet compute the final node + family weights.
@@ -3601,18 +3619,26 @@ pub mod pallet {
 				count: file_count,
 			});
 
-			Ok(Pays::No.into())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Update multiple user file sizes in a single call.
 		/// Can only be called by a registered validator proxy account.
 		#[pallet::call_index(36)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((
+			crate::unbenchmarked_weight::<T>()
+				.saturating_add(T::DbWeight::get().reads_writes(2, 2).saturating_mul(updates.len() as u64)),
+			Pays::Yes
+		))]
 		pub fn update_multiple_user_file_sizes(
 			origin: OriginFor<T>,
 			updates: Vec<UserStorageUsageUpdate<T::AccountId>>, // Use struct directly
 		) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
+			ensure!(
+				updates.len() <= MAX_USER_FILE_SIZE_UPDATES_PER_CALL as usize,
+				Error::<T>::TooManyUserFileSizeUpdates
+			);
 
 			// Get the main account if this is a proxy, otherwise use the account itself
 			let main_account = if let Some(primary) = Self::get_primary_account(&who)? {
@@ -3654,7 +3680,7 @@ pub mod pallet {
 				});
 			}
 
-			Ok(Pays::No.into())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Remove stale CRUSH map + attestation commitment entries for epochs `start_epoch`.. in batches.

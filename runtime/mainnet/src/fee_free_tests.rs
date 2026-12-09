@@ -1,7 +1,9 @@
 //! Calls that used to be declared `Pays::No` now charge up front (`Pays::Yes`).
 //! - Root-only calls stay free through sudo.
-//! - Calls restricted to authorized callers (services, validators, admins) refund on success,
-//!   so a failing call pays and a successful one by its intended caller does not.
+//! - Calls restricted to authorized callers (services, trusted validators, admins) refund on
+//!   success, so a failing call pays and a successful one by its intended caller does not.
+//! - Calls gated only on a `Validator` node refund only for the trusted validators: since HIP-01
+//!   anyone with an SN75 permit can register one.
 //! - Calls any user can make always pay.
 
 use super::*;
@@ -140,5 +142,82 @@ fn user_call_pays_even_on_success() {
 		let info = call.get_dispatch_info();
 		let post = call.dispatch(RuntimeOrigin::signed(acc(6))).unwrap();
 		assert_eq!(post.pays_fee(&info), Pays::Yes);
+	});
+}
+
+/// Writes an online Validator node for `owner` straight into registration storage.
+fn register_validator(owner: &AccountId, node_id: &[u8]) {
+	use pallet_registration::{ColdkeyNodeInfoLite, NodeType, Status};
+	pallet_registration::ColdkeyNodeRegistrationV2::<Runtime>::insert(
+		node_id.to_vec(),
+		Some(ColdkeyNodeInfoLite {
+			node_id: node_id.to_vec(),
+			node_type: NodeType::Validator,
+			status: Status::Online,
+			registered_at: 1,
+			owner: owner.clone(),
+		}),
+	);
+	pallet_registration::OwnerToNode::<Runtime>::insert(owner, vec![node_id.to_vec()]);
+}
+
+fn trusted_validator() -> AccountId {
+	use sp_core::crypto::Ss58Codec;
+	AccountId::from_ss58check(pallet_utils::TRUSTED_VALIDATORS[0]).unwrap()
+}
+
+#[test]
+fn validator_call_is_refunded_only_for_trusted_validators() {
+	ext().execute_with(|| {
+		let trusted = trusted_validator();
+		let outsider = acc(7);
+		register_validator(&trusted, b"trusted-node");
+		register_validator(&outsider, b"outsider-node");
+
+		let calls = [
+			RuntimeCall::AccountProfile(pallet_account_profile::Call::set_public_item {
+				item: b"ab".to_vec(),
+			}),
+			RuntimeCall::Arion(pallet_arion::Call::update_user_file_size {
+				account_id: acc(1),
+				file_size: 1,
+				file_count: 1,
+			}),
+		];
+		for call in calls {
+			let info = call.get_dispatch_info();
+			let post = call.clone().dispatch(RuntimeOrigin::signed(trusted.clone())).unwrap();
+			assert_eq!(post.pays_fee(&info), Pays::No, "{call:?}");
+			// An outsider's validator node passes the node-type check, but the call is not free.
+			let post = call.clone().dispatch(RuntimeOrigin::signed(outsider.clone())).unwrap();
+			assert_eq!(post.pays_fee(&info), Pays::Yes, "{call:?}");
+		}
+	});
+}
+
+#[test]
+fn user_file_size_batch_is_capped_and_weight_scales() {
+	ext().execute_with(|| {
+		let batch = |n: u32| {
+			RuntimeCall::Arion(pallet_arion::Call::update_multiple_user_file_sizes {
+				updates: (0..n)
+					.map(|i| pallet_arion::UserStorageUsageUpdate {
+						account_id: AccountId::from([(i % 256) as u8; 32]),
+						file_size: 1,
+						file_count: 1,
+					})
+					.collect(),
+			})
+		};
+		let small = batch(1).get_dispatch_info().weight;
+		let large = batch(100).get_dispatch_info().weight;
+		assert!(large.ref_time() > small.ref_time());
+
+		let trusted = trusted_validator();
+		register_validator(&trusted, b"trusted-node");
+		let max = pallet_arion::MAX_USER_FILE_SIZE_UPDATES_PER_CALL;
+		assert!(batch(max).dispatch(RuntimeOrigin::signed(trusted.clone())).is_ok());
+		let err = batch(max + 1).dispatch(RuntimeOrigin::signed(trusted)).unwrap_err();
+		assert_eq!(err.error, pallet_arion::Error::<Runtime>::TooManyUserFileSizeUpdates.into());
 	});
 }
