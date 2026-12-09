@@ -847,8 +847,9 @@ impl pallet_balances::Config for Runtime {
 }
 
 parameter_types! {
-	// pub const TransactionByteFee: Balance = MILLIUNIT;
-	pub const TransactionByteFee: Balance = MILLIUNIT / 2;
+	// Per-byte fee: ~0.000075 UNIT for a 150-byte transfer. Fees scale with size, so a
+	// ~5.5 KB post-quantum transaction still costs ~37x a 150-byte ed25519 one.
+	pub const TransactionByteFee: Balance = MICROUNIT / 2;
 	// pub const OperationalFeeMultiplier: u8 = 5;
 	pub const OperationalFeeMultiplier: u8 = 2;
 	pub const TargetBlockFullness: Perquintill = Perquintill::from_percent(25);

@@ -25,3 +25,8 @@ fn fee_free_calls_stay_free() {
 		assert_eq!(TransactionPayment::compute_fee(5_400, &info(Pays::No), 0), 0);
 	});
 }
+
+#[test]
+fn byte_fee_is_half_a_microunit() {
+	assert_eq!(TransactionByteFee::get(), crate::MICROUNIT / 2);
+}
