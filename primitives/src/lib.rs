@@ -281,13 +281,16 @@ pub mod treasury {
 
 #[cfg(not(feature = "fast-runtime"))]
 pub mod staking {
-	// Six sessions in an era (6 hours). (Era Duration)
+	// Sessions per era. The mainnet runtime uses SESSIONS_PER_ERA / 2 = 3 sessions per era.
 	pub const SESSIONS_PER_ERA: sp_staking::SessionIndex = 6;
-	// 8 eras for unbonding. The mainnet runtime uses SESSIONS_PER_ERA / 2 sessions of 4 hours,
-	// so an era is 12 hours and unbonding takes 4 days.
+	// 8 eras for unbonding. On mainnet a session is one BABE epoch of 2 hours
+	// (EPOCH_DURATION_IN_SLOTS / 2), so an era is 6 hours and unbonding takes 48 hours.
 	pub const BONDING_DURATION: sp_staking::EraIndex = 8;
-	// Slashes are deferred 7 eras (3.5 days) so governance can cancel a wrong one. Must stay below
-	// BONDING_DURATION, or stake can be unbonded and withdrawn before its slash is applied.
+	// Slashes are deferred 7 eras (42 hours on mainnet) so a wrong one can be cancelled. Must stay
+	// below BONDING_DURATION (pallet_staking integrity check). BONDING_DURATION - 1 is the
+	// Polkadot/Kusama setting; its known edges are that an offence reported in the oldest bonded
+	// era is queued for an era already applied (so it is not slashed), and a staker who unbonded in
+	// the offence era can withdraw during the last session before the slash applies.
 	pub const SLASH_DEFER_DURATION: sp_staking::EraIndex = 7;
 	pub const MAX_NOMINATOR_REWARDED_PER_VALIDATOR: u32 = 256;
 	pub const OFFENDING_VALIDATOR_THRESHOLD: sp_arithmetic::Perbill =

@@ -1296,7 +1296,7 @@ impl pallet_session::historical::Config for Runtime {
 }
 
 parameter_types! {
-	// Six sessions in an era (24 hours).
+	// Three 2-hour sessions per era (6 hours).
 	pub const SessionsPerEra: sp_staking::SessionIndex = SESSIONS_PER_ERA / 2;
 	// See `hippius_primitives::staking` for the durations; defer must stay below bonding.
 	pub const BondingDuration: sp_staking::EraIndex = BONDING_DURATION;
@@ -2451,7 +2451,7 @@ type Migrations = (
 	migrations::ActivateMinerPaymentBank<Runtime>,
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
 	migrations::SeedArionAdminAccounts<Runtime>,
-	migrations::EnsureNoQueuedSlashes<Runtime>,
+	migrations::RekeyQueuedSlashes<Runtime>,
 );
 
 /// Block type as expected by this runtime.
