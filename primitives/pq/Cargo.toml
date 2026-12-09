@@ -17,6 +17,12 @@ curve25519-dalek = { version = "=4.1.3", default-features = false }
 ed25519-zebra = "=4.0.3"
 schnorrkel = "=0.11.4"
 rand = "0.8"
+# PQ signature candidates, pinned exactly: tests/acvp.rs runs NIST ACVP vectors against these
+# versions, so a bump must pass the vectors again.
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
+fips205 = { version = "=0.5.0", default-features = false, features = ["slh-dsa-sha2-128s", "slh-dsa-shake-128s"] }
+serde_json = { workspace = true, features = ["std"] }
+hex = { workspace = true, features = ["std"] }
 
 [features]
 default = ["std"]
