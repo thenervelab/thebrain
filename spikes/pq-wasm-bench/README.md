@@ -28,7 +28,7 @@ The SLH-DSA rows were added 2026-12-09, on the same machine and settings, averag
   - It builds `no_std` without `alloc`. (The allocator in the guest is only for the `ed25519-zebra` baseline.)
 - **Not covered yet:**
   - Neither crate is audited.
-  - The Wycheproof/ACVP/CCTV test-vector gate still needs building.
+  - Test vectors: the NIST ACVP gate exists (`primitives/pq/tests/acvp.rs`, run in CI) for `fips204` and `fips205`. Wycheproof and CCTV vectors are still open.
   - x86_64 validator hardware: absolute numbers will differ, though the ratios should broadly hold.
 
 ### SLH-DSA

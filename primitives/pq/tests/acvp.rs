@@ -41,6 +41,10 @@ fn load(file: &str) -> Vec<Case> {
 	cases
 }
 
+/// Note: the crates' verify APIs take fixed-size arrays, so wrong-length keys and signatures
+/// ("too short" / "too long" vectors) are rejected by the `try_from` in each harness before the
+/// crate sees them. That matches how the runtime will have to call them; it does not test the
+/// crates' own length handling.
 fn run(file: &str, verify: impl Fn(&Case) -> bool) {
 	let cases = load(file);
 	let failures: Vec<String> = cases
