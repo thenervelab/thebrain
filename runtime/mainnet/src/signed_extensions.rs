@@ -19,7 +19,9 @@ pub const PALLET_ACCOUNT_PREFIX: &[u8; 4] = b"modl";
 ///
 /// This is a drop-in replacement for `frame_system::CheckNonZeroSender`. It keeps that
 /// extension's `IDENTIFIER` and its empty encoding, so the transaction format and the metadata
-/// that clients key on do not change.
+/// identifier that clients key on do not change. The extension's type path in metadata does
+/// change (to this module), so clients that match on the type path rather than the identifier
+/// need regenerating.
 ///
 /// Pallet accounts have no private key, so no legitimate transaction is ever signed by one.
 /// But `MultiSignature` treats a 32-byte account ID as an ed25519/sr25519 public key, and many
