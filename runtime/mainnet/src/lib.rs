@@ -1298,9 +1298,8 @@ impl pallet_session::historical::Config for Runtime {
 parameter_types! {
 	// Six sessions in an era (24 hours).
 	pub const SessionsPerEra: sp_staking::SessionIndex = SESSIONS_PER_ERA / 2;
-	// 28 eras for unbonding (28 days).
+	// See `hippius_primitives::staking` for the durations; defer must stay below bonding.
 	pub const BondingDuration: sp_staking::EraIndex = BONDING_DURATION;
-	// 27 eras for slash defer duration (27 days).
 	pub const SlashDeferDuration: sp_staking::EraIndex = SLASH_DEFER_DURATION;
 	pub const MaxNominatorRewardedPerValidator: u32 = MAX_NOMINATOR_REWARDED_PER_VALIDATOR;
 	//pub const OffendingValidatorsThreshold: Perbill = OFFENDING_VALIDATOR_THRESHOLD;
@@ -2452,6 +2451,7 @@ type Migrations = (
 	migrations::ActivateMinerPaymentBank<Runtime>,
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
 	migrations::SeedArionAdminAccounts<Runtime>,
+	migrations::EnsureNoQueuedSlashes<Runtime>,
 );
 
 /// Block type as expected by this runtime.

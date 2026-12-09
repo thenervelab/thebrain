@@ -511,3 +511,25 @@ impl<T: pallet_arion::Config<AccountId = AccountId>> OnRuntimeUpgrade for SeedAr
 		Ok(())
 	}
 }
+
+/// No storage change. Guards the upgrade that lowers `SlashDeferDuration` from 10 to 7 eras:
+/// a queued slash is keyed by the era it applies in, and its offence era is recomputed as
+/// `active_era - SlashDeferDuration` when it is applied, so a slash queued under the old value
+/// would be applied against the wrong era. try-runtime refuses the upgrade if any are queued;
+/// cancel or let them apply first.
+pub struct EnsureNoQueuedSlashes<T>(sp_std::marker::PhantomData<T>);
+
+impl<T: pallet_staking::Config> OnRuntimeUpgrade for EnsureNoQueuedSlashes<T> {
+	fn on_runtime_upgrade() -> Weight {
+		Weight::zero()
+	}
+
+	#[cfg(feature = "try-runtime")]
+	fn pre_upgrade() -> Result<sp_std::vec::Vec<u8>, sp_runtime::TryRuntimeError> {
+		frame_support::ensure!(
+			pallet_staking::UnappliedSlashes::<T>::iter_keys().next().is_none(),
+			"staking: slashes are queued; apply or cancel them before changing SlashDeferDuration"
+		);
+		Ok(sp_std::vec::Vec::new())
+	}
+}

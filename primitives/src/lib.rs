@@ -283,10 +283,12 @@ pub mod treasury {
 pub mod staking {
 	// Six sessions in an era (6 hours). (Era Duration)
 	pub const SESSIONS_PER_ERA: sp_staking::SessionIndex = 6;
-	// 1 eras for unbonding (48 hours).
+	// 8 eras for unbonding. The mainnet runtime uses SESSIONS_PER_ERA / 2 sessions of 4 hours,
+	// so an era is 12 hours and unbonding takes 4 days.
 	pub const BONDING_DURATION: sp_staking::EraIndex = 8;
-	// 27 eras for slash defer duration (10 days).
-	pub const SLASH_DEFER_DURATION: sp_staking::EraIndex = 10;
+	// Slashes are deferred 7 eras (3.5 days) so governance can cancel a wrong one. Must stay below
+	// BONDING_DURATION, or stake can be unbonded and withdrawn before its slash is applied.
+	pub const SLASH_DEFER_DURATION: sp_staking::EraIndex = 7;
 	pub const MAX_NOMINATOR_REWARDED_PER_VALIDATOR: u32 = 256;
 	pub const OFFENDING_VALIDATOR_THRESHOLD: sp_arithmetic::Perbill =
 		sp_arithmetic::Perbill::from_percent(17);
