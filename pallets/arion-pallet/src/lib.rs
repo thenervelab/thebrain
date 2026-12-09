@@ -39,6 +39,26 @@ use sp_staking::StakingInterface;
 use sp_std::{collections::btree_map::BTreeMap, prelude::*};
 
 pub use pallet::*;
+/// HIP-01: any SN75 permit holder can register a `Validator` node, so a node type check alone is
+/// not trust. A validator-gated call is refunded only for the Hippius-operated validators
+/// ([`pallet_utils::TRUSTED_VALIDATORS`]), checking both the signer and the account it acts for.
+pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode) -> frame_support::dispatch::Pays {
+	if pallet_utils::is_trusted_validator(who) || pallet_utils::is_trusted_validator(main_account) {
+		frame_support::dispatch::Pays::No
+	} else {
+		frame_support::dispatch::Pays::Yes
+	}
+}
+
+
+/// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
+/// some compute, so a block of these calls is bounded by weight as well as by length.
+pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
+	use frame_support::traits::Get;
+	T::DbWeight::get()
+		.reads_writes(4, 4)
+		.saturating_add(frame_support::weights::Weight::from_parts(25_000_000, 0))
+}
 
 #[frame_support::pallet]
 pub mod pallet {
@@ -1289,6 +1309,9 @@ pub mod pallet {
 	/// Upper bound on [`AdminAccounts`].
 	pub const MAX_ADMIN_ACCOUNTS: u32 = 16;
 
+	/// Upper bound on entries in one `update_multiple_user_file_sizes` call.
+	pub const MAX_USER_FILE_SIZE_UPDATES_PER_CALL: u32 = 1_000;
+
 	/// Accounts authorised as the runtime's Arion admin (the runtime wires its
 	/// `EnsureSignedBy` admin origins to this list). Kept in storage rather than
 	/// hardcoded so the key can be rotated by root via [`Pallet::set_admin_accounts`]
@@ -1626,6 +1649,8 @@ pub mod pallet {
 		FreeChildSlotsPerFamilyTooLarge,
 		/// Batch/staleness parameters for `prune_stale_node_weights` are out of bounds.
 		InvalidNodeWeightPruneBatch,
+		/// More than [`MAX_USER_FILE_SIZE_UPDATES_PER_CALL`] entries in `update_multiple_user_file_sizes`.
+		TooManyUserFileSizeUpdates,
 	}
 
 	impl<T: Config> Pallet<T> {
@@ -2694,7 +2719,7 @@ pub mod pallet {
 		/// Updates:
 		/// - `CurrentEpoch`
 		#[pallet::call_index(0)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::submit_crush_map(miners.len() as u32), Pays::No))]
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::submit_crush_map(miners.len() as u32), Pays::Yes))]
 		pub fn submit_crush_map(
 			origin: OriginFor<T>,
 			epoch: u64,
@@ -2703,7 +2728,7 @@ pub mod pallet {
 				MinerRecord<T::AccountId, T::MaxEndpointLen, T::MaxHttpAddrLen>,
 				T::MaxMiners,
 			>,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			T::MapAuthorityOrigin::ensure_origin(origin)?;
 
 			let current = CurrentEpoch::<T>::get();
@@ -2758,20 +2783,20 @@ pub mod pallet {
 				miners: miners.len() as u32,
 				root: root_h256,
 			});
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Submit aggregated miner stats updates for the current reporting bucket.
 		///
 		/// Suggested: call every N blocks (e.g. 300) with aggregates.
 		#[pallet::call_index(1)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::submit_miner_stats(updates.len() as u32), Pays::No))]
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::submit_miner_stats(updates.len() as u32), Pays::Yes))]
 		pub fn submit_miner_stats(
 			origin: OriginFor<T>,
 			bucket: u32,
 			updates: BoundedVec<MinerStatsUpdate, T::MaxStatsUpdates>,
 			network_totals: Option<NetworkTotals>,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			T::StatsAuthorityOrigin::ensure_origin(origin)?;
 
 			let cur = CurrentStatsBucket::<T>::get();
@@ -2796,21 +2821,21 @@ pub mod pallet {
 			}
 
 			Self::deposit_event(Event::MinerStatsUpdated { bucket, updates: updates.len() as u32 });
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Set the price paid to miners, in USD per GiB of raw shard data per
 		/// block (fixed-point, 18 decimals). `0` disables payment settlement.
 		#[pallet::call_index(4)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::set_miner_price(), Pays::No))]
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::set_miner_price(), Pays::Yes))]
 		pub fn set_miner_price(
 			origin: OriginFor<T>,
 			price_usd_per_gb_block: u128,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			T::ArionAdminOrigin::ensure_origin(origin)?;
 			MinerPriceUsdPerGbBlock::<T>::put(price_usd_per_gb_block);
 			Self::deposit_event(Event::MinerPriceSet { price_usd_per_gb_block });
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Register a child node under a family.
@@ -2831,7 +2856,7 @@ pub mod pallet {
 		/// lists it is published. Until a uid is bound the child accrues
 		/// nothing; [`Event::MinerUidBound`] marks the transition.
 		#[pallet::call_index(10)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::register_child(), Pays::No))]
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::register_child(), Pays::Yes))]
 		pub fn register_child(
 			origin: OriginFor<T>,
 			family: T::AccountId,
@@ -2988,7 +3013,7 @@ pub mod pallet {
 		/// - Node id is released from the active registry, but put in cooldown
 		/// - Deposit remains reserved until `claim_unbonded`
 		#[pallet::call_index(11)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_child(), Pays::No))]
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_child(), Pays::Yes))]
 		pub fn deregister_child(origin: OriginFor<T>, child: T::AccountId) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 
@@ -3050,8 +3075,8 @@ pub mod pallet {
 
 		/// Force deregister a child node.
 		#[pallet::call_index(12)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_child(), Pays::No))]
-		pub fn force_deregister_child(origin: OriginFor<T>, child: T::AccountId) -> DispatchResult {
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_child(), Pays::Yes))]
+		pub fn force_deregister_child(origin: OriginFor<T>, child: T::AccountId) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			// Get the main account if this is a proxy, otherwise use the account itself
@@ -3133,15 +3158,15 @@ pub mod pallet {
 				unbonding_end,
 				cooldown_end,
 			});
-			Ok(())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Claim (unbond) the deposit for a deregistered child after the unbonding period.
 		///
 		/// Note: this does NOT bypass cooldown; cooldown is enforced on `register_child`.
 		#[pallet::call_index(13)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::claim_unbonded(), Pays::No))]
-		pub fn claim_unbonded(origin: OriginFor<T>, child: T::AccountId) -> DispatchResult {
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::claim_unbonded(), Pays::Yes))]
+		pub fn claim_unbonded(origin: OriginFor<T>, child: T::AccountId) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			let reg = ChildRegistrations::<T>::get(&child).ok_or(Error::<T>::ChildNotRegistered)?;
@@ -3180,7 +3205,9 @@ pub mod pallet {
 				node_id: reg.node_id,
 				amount,
 			});
-			Ok(())
+			// Refunded on success: only the family can claim, once, after unbonding, so a family
+			// whose free balance is all reserved can still get its deposit back.
+			Ok(Pays::No.into())
 		}
 
 		/// Submit validator-observed per-node quality metrics and let the pallet compute the final node + family weights.
@@ -3191,12 +3218,12 @@ pub mod pallet {
 			updates.len() as u32,
 			T::MaxFamilyRecomputePerCall::get().max(1),
 			T::MaxChildrenPerFamily::get(),
-		), Pays::No))]
+		), Pays::Yes))]
 		pub fn submit_node_quality(
 			origin: OriginFor<T>,
 			bucket: u32,
 			updates: BoundedVec<(T::AccountId, NodeQuality), T::MaxNodeWeightUpdates>,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			T::WeightAuthorityOrigin::ensure_origin(origin)?;
 
 			let cur = CurrentWeightBucket::<T>::get();
@@ -3212,7 +3239,8 @@ pub mod pallet {
 					.try_push((child.clone(), w))
 					.map_err(|_| Error::<T>::TooManyNodeWeightUpdates)?;
 			}
-			Self::apply_node_weights_and_recompute(bucket, &node_updates)
+			Self::apply_node_weights_and_recompute(bucket, &node_updates)?;
+			Ok(Pays::No.into())
 		}
 
 		/// Submit warden proof-of-storage attestations.
@@ -3233,7 +3261,7 @@ pub mod pallet {
 		/// - Invalid signatures are rejected with InvalidAttestationSignature error
 		/// - Duplicate signatures are rejected within the batch and against stored attestations for the bucket
 		#[pallet::call_index(2)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::submit_attestations(attestations.len() as u32), Pays::No))]
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::submit_attestations(attestations.len() as u32), Pays::Yes))]
 		pub fn submit_attestations(
 			origin: OriginFor<T>,
 			bucket: u32,
@@ -3247,7 +3275,7 @@ pub mod pallet {
 				>,
 				T::MaxAttestations,
 			>,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			T::AttestationAuthorityOrigin::ensure_origin(origin)?;
 
 			let cur = CurrentAttestationBucket::<T>::get();
@@ -3304,7 +3332,7 @@ pub mod pallet {
 			CurrentAttestationBucket::<T>::put(bucket);
 
 			Self::deposit_event(Event::AttestationsSubmitted { bucket, count });
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Submit an attestation commitment for third-party verification.
@@ -3323,7 +3351,7 @@ pub mod pallet {
 		/// - `warden_pubkey_merkle_root`: Merkle root of unique warden public keys
 		/// - `attestation_count`: Number of attestations in the bundle
 		#[pallet::call_index(3)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::submit_attestation_commitment(), Pays::No))]
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::submit_attestation_commitment(), Pays::Yes))]
 		pub fn submit_attestation_commitment(
 			origin: OriginFor<T>,
 			epoch: u64,
@@ -3331,7 +3359,7 @@ pub mod pallet {
 			attestation_merkle_root: [u8; 32],
 			warden_pubkey_merkle_root: [u8; 32],
 			attestation_count: u32,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			T::AttestationAuthorityOrigin::ensure_origin(origin)?;
 
 			// Ensure commitment doesn't already exist for this epoch
@@ -3364,19 +3392,19 @@ pub mod pallet {
 				warden_pubkey_merkle_root,
 			});
 
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Admin: enable/disable registration lockup (reserve/unbond).
 		///
 		/// Configure `AdminOrigin` as `EnsureRoot` to make this a sudo-only extrinsic.
 		#[pallet::call_index(30)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::No))]
-		pub fn set_lockup_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::Yes))]
+		pub fn set_lockup_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResultWithPostInfo {
 			T::ArionAdminOrigin::ensure_origin(origin)?;
 			LockupEnabled::<T>::put(enabled);
 			Self::deposit_event(Event::LockupEnabledSet { enabled });
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Admin: set the base deposit price (floor for the global fee curve).
@@ -3387,17 +3415,17 @@ pub mod pallet {
 		/// - This does not overwrite `GlobalNextDeposit` unless it is below the new floor;
 		///   the next time registration runs, `global_next_deposit_floor_init` will raise it.
 		#[pallet::call_index(31)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::No))]
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::Yes))]
 		pub fn set_base_child_deposit(
 			origin: OriginFor<T>,
 			deposit: BalanceOf<T>,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			T::ArionAdminOrigin::ensure_origin(origin)?;
 			BaseChildDepositValue::<T>::put(deposit);
 			// Ensure fee floor is applied immediately.
 			let _ = Self::global_next_deposit_floor_init();
 			Self::deposit_event(Event::BaseChildDepositSet { deposit });
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Admin: set how many fee-free child registrations each family gets before the global paid curve.
@@ -3405,8 +3433,8 @@ pub mod pallet {
 		/// `slots` is capped by [`Config::MaxChildrenPerFamily`]. Use `0` to require the paid curve for
 		/// every registration (when lockup is enabled).
 		#[pallet::call_index(38)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::set_free_child_slots_per_family(), Pays::No))]
-		pub fn set_free_child_slots_per_family(origin: OriginFor<T>, slots: u32) -> DispatchResult {
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::set_free_child_slots_per_family(), Pays::Yes))]
+		pub fn set_free_child_slots_per_family(origin: OriginFor<T>, slots: u32) -> DispatchResultWithPostInfo {
 			T::ArionAdminOrigin::ensure_origin(origin)?;
 			ensure!(
 				slots <= T::MaxChildrenPerFamily::get(),
@@ -3414,7 +3442,7 @@ pub mod pallet {
 			);
 			FreeChildSlotsPerFamily::<T>::put(slots);
 			Self::deposit_event(Event::FreeChildSlotsPerFamilySet { slots });
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Admin: Register a warden authorized to submit attestations.
@@ -3425,8 +3453,8 @@ pub mod pallet {
 		/// # Parameters
 		/// - `warden_pubkey`: The warden's Ed25519 public key (32 bytes)
 		#[pallet::call_index(32)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::register_warden(), Pays::No))]
-		pub fn register_warden(origin: OriginFor<T>, warden_pubkey: [u8; 32]) -> DispatchResult {
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::register_warden(), Pays::Yes))]
+		pub fn register_warden(origin: OriginFor<T>, warden_pubkey: [u8; 32]) -> DispatchResultWithPostInfo {
 			T::ArionAdminOrigin::ensure_origin(origin)?;
 
 			// Check if already registered
@@ -3447,7 +3475,7 @@ pub mod pallet {
 
 			Self::deposit_event(Event::WardenRegistered { warden_pubkey, registered_at: now });
 
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Admin: Deregister a warden, preventing future attestation submissions.
@@ -3458,8 +3486,8 @@ pub mod pallet {
 		/// # Parameters
 		/// - `warden_pubkey`: The warden's Ed25519 public key (32 bytes)
 		#[pallet::call_index(33)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_warden(), Pays::No))]
-		pub fn deregister_warden(origin: OriginFor<T>, warden_pubkey: [u8; 32]) -> DispatchResult {
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_warden(), Pays::Yes))]
+		pub fn deregister_warden(origin: OriginFor<T>, warden_pubkey: [u8; 32]) -> DispatchResultWithPostInfo {
 			T::ArionAdminOrigin::ensure_origin(origin)?;
 
 			// Check if registered
@@ -3478,7 +3506,7 @@ pub mod pallet {
 
 			Self::deposit_event(Event::WardenDeregistered { warden_pubkey, deregistered_at: now });
 
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Prune old attestation buckets to prevent unbounded storage growth.
@@ -3496,7 +3524,7 @@ pub mod pallet {
 		/// - `before_bucket`: Prune all buckets with ID less than this value
 		/// - `max_buckets`: Maximum number of bucket ids to scan/removals to perform in this call (see pallet config cap)
 		#[pallet::call_index(34)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::prune_attestation_buckets(*max_buckets), Pays::No))]
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::prune_attestation_buckets(*max_buckets), Pays::Yes))]
 		pub fn prune_attestation_buckets(
 			origin: OriginFor<T>,
 			before_bucket: u32,
@@ -3547,14 +3575,14 @@ pub mod pallet {
 		#[pallet::weight((
 			<T as pallet::Config>::WeightInfo::update_user_file_size(),
 			DispatchClass::Operational,
-			Pays::No
+			Pays::Yes
 		))]
 		pub fn update_user_file_size(
 			origin: OriginFor<T>,
 			account_id: T::AccountId,
 			file_size: u128,
 			file_count: u128,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			// Get the main account if this is a proxy, otherwise use the account itself
@@ -3591,18 +3619,26 @@ pub mod pallet {
 				count: file_count,
 			});
 
-			Ok(())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Update multiple user file sizes in a single call.
 		/// Can only be called by a registered validator proxy account.
 		#[pallet::call_index(36)]
-		#[pallet::weight((0, Pays::No))]
+		#[pallet::weight((
+			crate::unbenchmarked_weight::<T>()
+				.saturating_add(T::DbWeight::get().reads_writes(2, 2).saturating_mul(updates.len() as u64)),
+			Pays::Yes
+		))]
 		pub fn update_multiple_user_file_sizes(
 			origin: OriginFor<T>,
 			updates: Vec<UserStorageUsageUpdate<T::AccountId>>, // Use struct directly
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
+			ensure!(
+				updates.len() <= MAX_USER_FILE_SIZE_UPDATES_PER_CALL as usize,
+				Error::<T>::TooManyUserFileSizeUpdates
+			);
 
 			// Get the main account if this is a proxy, otherwise use the account itself
 			let main_account = if let Some(primary) = Self::get_primary_account(&who)? {
@@ -3644,7 +3680,7 @@ pub mod pallet {
 				});
 			}
 
-			Ok(())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Remove stale CRUSH map + attestation commitment entries for epochs `start_epoch`.. in batches.
@@ -3656,7 +3692,7 @@ pub mod pallet {
 		/// Only epochs **`<=` current cutover** are removed (same rule as [`Self::submit_crush_map`]).
 		/// Permissionless; weight bounded by `count` and [`Config::MaxCrushEpochPrunesPerCall`].
 		#[pallet::call_index(37)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::prune_historical_crush_epochs(*count), Pays::No))]
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::prune_historical_crush_epochs(*count), Pays::Yes))]
 		pub fn prune_historical_crush_epochs(
 			origin: OriginFor<T>,
 			start_epoch: u64,
@@ -3703,13 +3739,13 @@ pub mod pallet {
 		/// call scan unboundedly: repeated calls page through the whole map and the
 		/// cursor resets once the end is reached.
 		#[pallet::call_index(39)]
-		#[pallet::weight((<T as pallet::Config>::WeightInfo::prune_stale_node_weights(*max_scan, *max_children), Pays::No))]
+		#[pallet::weight((<T as pallet::Config>::WeightInfo::prune_stale_node_weights(*max_scan, *max_children), Pays::Yes))]
 		pub fn prune_stale_node_weights(
 			origin: OriginFor<T>,
 			min_stale_buckets: u32,
 			max_children: u32,
 			max_scan: u32,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			T::WeightAuthorityOrigin::ensure_origin(origin)?;
 
 			let cap = T::MaxNodeWeightPrunePerCall::get();
@@ -3841,7 +3877,7 @@ pub mod pallet {
 				});
 			}
 
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Root: replace the Arion admin account set (key rotation without an upgrade).

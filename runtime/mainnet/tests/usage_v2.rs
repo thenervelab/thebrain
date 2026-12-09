@@ -736,6 +736,8 @@ fn set_cap_as(
 	cap: Option<u128>,
 ) -> Result<(), DispatchError> {
 	Marketplace::set_account_charge_cap(origin, who.clone(), cap)
+		.map(|_| ())
+		.map_err(|e| e.error)
 }
 
 /// Admins in place, limited to twice the default.
@@ -981,7 +983,7 @@ fn only_an_authority_submits_and_only_billable_periods() {
 // ── Weight ───────────────────────────────────────────────────────────────
 
 #[test]
-fn a_full_call_of_widest_rows_fits_one_extrinsic_and_is_feeless() {
+fn a_full_call_of_widest_rows_fits_one_extrinsic_and_is_charged_up_front() {
 	new_test_ext().execute_with(|| {
 		let wide: UsageBreakdown = (0..MAX_USAGE_KINDS_PER_ROW)
 			.map(|_| (UsageKind::Compute, 1))
@@ -1005,7 +1007,8 @@ fn a_full_call_of_widest_rows_fits_one_extrinsic_and_is_feeless() {
 		};
 
 		let full = info(250, &wide);
-		assert_eq!(full.pays_fee, Pays::No);
+		// Charged up front; the authority's successful call is refunded.
+		assert_eq!(full.pays_fee, Pays::Yes);
 		assert_eq!(full.class, DispatchClass::Normal);
 
 		// Lines cost something on top of the v1 row.

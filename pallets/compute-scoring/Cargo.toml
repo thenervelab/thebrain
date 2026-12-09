@@ -47,6 +47,7 @@ hippius-types = { path = "../../hippius-types", default-features = false }
 # isolates tests from the heavy supertrait wiring while keeping the
 # production code path through the real registry.
 pallet-registration = { workspace = true, default-features = false }
+pallet-utils = { workspace = true, default-features = false }
 pallet-proxy = { workspace = true, default-features = false }
 
 [dev-dependencies]
@@ -77,6 +78,7 @@ std = [
     "sp-io/std",
     "hippius-types/std",
     "pallet-registration/std",
+    "pallet-utils/std",
     "pallet-proxy/std",
 ]
 try-runtime = ["frame-support/try-runtime", "frame-system/try-runtime"]

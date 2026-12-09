@@ -976,7 +976,7 @@ fn the_benchmarked_worst_case_row_is_charged_through_the_unfreeze_branch() {
 // ── Weight ───────────────────────────────────────────────────────────────
 
 #[test]
-fn the_declared_weight_scales_with_rows_and_is_feeless() {
+fn the_declared_weight_scales_with_rows_and_is_charged_up_front() {
 	new_test_ext().execute_with(|| {
 		let rows = |n: u8| -> Vec<(AccountId, u128, H256)> {
 			(0..n).map(|i| (account(i), HOUR_COST, hash(i))).collect()
@@ -993,7 +993,8 @@ fn the_declared_weight_scales_with_rows_and_is_feeless() {
 		let per_row = one - zero;
 		assert!(per_row.ref_time() > 0, "a row must cost something");
 		assert_eq!(many, zero + per_row * 250);
-		assert_eq!(info(250).pays_fee, Pays::No);
+		// Charged up front; the authority's successful call is refunded.
+		assert_eq!(info(250).pays_fee, Pays::Yes);
 
 		// Settling is priced the same way.
 		let settle = |n: u8| {

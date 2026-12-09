@@ -7,6 +7,26 @@ mod mock;
 mod tests;
 
 pub use pallet::*;
+/// HIP-01: any SN75 permit holder can register a `Validator` node, so a node type check alone is
+/// not trust. A validator-gated call is refunded only for the Hippius-operated validators
+/// ([`pallet_utils::TRUSTED_VALIDATORS`]), checking both the signer and the account it acts for.
+pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode) -> frame_support::dispatch::Pays {
+	if pallet_utils::is_trusted_validator(who) || pallet_utils::is_trusted_validator(main_account) {
+		frame_support::dispatch::Pays::No
+	} else {
+		frame_support::dispatch::Pays::Yes
+	}
+}
+
+
+/// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
+/// some compute, so a block of these calls is bounded by weight as well as by length.
+pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
+	use frame_support::traits::Get;
+	T::DbWeight::get()
+		.reads_writes(4, 4)
+		.saturating_add(frame_support::weights::Weight::from_parts(25_000_000, 0))
+}
 
 #[frame_support::pallet]
 pub mod pallet {
@@ -143,8 +163,8 @@ pub mod pallet {
 	impl<T: Config> Pallet<T> {
 		/// Set a hex-encoded string in the public storage
 		#[pallet::call_index(0)]
-		#[pallet::weight((0, Pays::No))]
-		pub fn set_public_item(origin: OriginFor<T>, item: Vec<u8>) -> DispatchResult {
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		pub fn set_public_item(origin: OriginFor<T>, item: Vec<u8>) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			let main_account =
@@ -176,14 +196,14 @@ pub mod pallet {
 			UserPublicStorage::<T>::insert(&who, stripped_item.clone());
 
 			// Emit an event
-			Self::deposit_event(Event::PublicItemSet(who, stripped_item));
-			Ok(())
+			Self::deposit_event(Event::PublicItemSet(who.clone(), stripped_item));
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Set a hex-encoded string in the private storage
 		#[pallet::call_index(1)]
-		#[pallet::weight((0, Pays::No))]
-		pub fn set_private_item(origin: OriginFor<T>, item: Vec<u8>) -> DispatchResult {
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		pub fn set_private_item(origin: OriginFor<T>, item: Vec<u8>) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			let main_account =
@@ -216,18 +236,18 @@ pub mod pallet {
 			UserPrivateStorage::<T>::insert(&who, stripped_item.clone());
 
 			// Emit an event
-			Self::deposit_event(Event::PrivateItemSet(who, stripped_item));
-			Ok(())
+			Self::deposit_event(Event::PrivateItemSet(who.clone(), stripped_item));
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Set a unique username for the user
 		#[pallet::call_index(2)]
-		#[pallet::weight((0, Pays::No))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn set_username(
 			origin: OriginFor<T>,
 			account: T::AccountId,
 			username: Vec<u8>,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			let main_account =
@@ -266,17 +286,17 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::UsernameSet(account, username));
-			Ok(())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Set the Data Public Key for an account
 		#[pallet::call_index(3)]
-		#[pallet::weight((0, Pays::No))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn set_data_public_key(
 			origin: OriginFor<T>,
 			account: T::AccountId,
 			key: Vec<u8>,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			let main_account =
@@ -310,16 +330,16 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::DataPublicKeySet(account));
-			Ok(())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		#[pallet::call_index(4)]
-		#[pallet::weight((0, Pays::No))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn set_message_public_key(
 			origin: OriginFor<T>,
 			account: T::AccountId,
 			key: Vec<u8>,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			let main_account =
@@ -353,18 +373,18 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::MessagePublicKeySet(account));
-			Ok(())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		/// Update the account profile for the user.
 		#[pallet::call_index(5)]
-		#[pallet::weight((0, Pays::No))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn force_update_account_profile(
 			origin: OriginFor<T>,
 			account: T::AccountId,
 			node_id: Vec<u8>,
 			encryption_key: Vec<u8>,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			// Get the main account if this is a proxy, otherwise use the account itself
@@ -392,11 +412,11 @@ pub mod pallet {
 
 			// Emit an event (optional)
 			Self::deposit_event(Event::AccountProfileUpdated(account));
-			Ok(())
+			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
 		#[pallet::call_index(6)]
-		#[pallet::weight((0, Pays::No))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn set_account_profile(
 			origin: OriginFor<T>,
 			node_id: Vec<u8>,
