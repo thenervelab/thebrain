@@ -3417,9 +3417,9 @@ pub mod pallet {
                 epoch,
                 updates: updates_len,
             });
-            // Refund the unspent sweep budget. `Pays::No` is declared
-            // above and post-dispatch cannot upgrade it back to
-            // `Pays::Yes`, so this only ever gives block weight back.
+            // Refund the unspent sweep budget, and the fee: the call is
+            // declared `Pays::Yes`, so `pays_fee: Pays::No` here is what
+            // makes a successful close free for the submitter.
             Ok(frame_support::dispatch::PostDispatchInfo {
                 actual_weight: Some(<T as pallet::Config>::WeightInfo::vali_submit_epoch_close(
                     updates_len,
