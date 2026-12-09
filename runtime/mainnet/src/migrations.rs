@@ -525,8 +525,12 @@ impl<T: pallet_arion::Config<AccountId = AccountId>> OnRuntimeUpgrade for SeedAr
 pub struct RekeyQueuedSlashes<T>(sp_std::marker::PhantomData<T>);
 
 const OLD_SLASH_DEFER_DURATION: u32 = 10;
+// Left in state on purpose after this migration is removed: it's a single tiny value, and it
+// keeps the migration a no-op if it is ever re-added. Clear it with `unhashed::kill` if you'd
+// rather not keep it.
 const SLASH_REKEY_DONE: &[u8] = b":hippius:migration:slash-defer-rekeyed:";
 
+#[cfg(feature = "try-runtime")]
 impl<T: pallet_staking::Config> RekeyQueuedSlashes<T> {
 	fn queued() -> usize {
 		pallet_staking::UnappliedSlashes::<T>::iter_values().map(|v| v.len()).sum()
