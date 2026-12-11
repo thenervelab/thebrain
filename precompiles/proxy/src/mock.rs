@@ -253,6 +253,7 @@ impl pallet_proxy::Config for Runtime {
 	type MaxProxies = MaxProxies;
 	type WeightInfo = ();
 	type MaxPending = MaxPending;
+	type DelegateCheck = ();
 	type CallHasher = BlakeTwo256;
 	type AnnouncementDepositBase = ();
 	type AnnouncementDepositFactor = ();

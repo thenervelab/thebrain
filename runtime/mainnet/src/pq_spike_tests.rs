@@ -4,13 +4,13 @@ use crate::pq_signature::ExtrinsicSignature;
 use crate::*;
 use fips204::ml_dsa_65;
 use fips204::traits::{KeyGen, SerDes, Signer};
-use frame_support::assert_ok;
+use frame_support::{assert_ok, traits::Currency};
 use parity_scale_codec::Encode;
 use sp_core::{sr25519, Pair};
 use sp_runtime::{
 	generic::Era,
-	traits::{Checkable, Lookup},
-	BuildStorage, MultiAddress,
+	traits::{Checkable, Dispatchable, Lookup},
+	BuildStorage, DispatchResult, MultiAddress,
 };
 
 struct PqKey(ml_dsa_65::PrivateKey, Vec<u8>);
@@ -253,5 +253,79 @@ fn pq_verification_is_counted_in_block_weight() {
 		let pq = System::block_weight().total() - before;
 
 		assert_eq!(pq.ref_time() - classical.ref_time(), pallet_pq_keys::pq_verify_weight::<Runtime>(len).ref_time());
+	});
+}
+
+fn account(seed: u8) -> AccountId {
+	AccountId::from(sr25519::Pair::from_seed(&[seed; 32]).public())
+}
+
+fn fund(who: &AccountId) {
+	let _ = Balances::make_free_balance_be(who, 1_000 * UNIT);
+}
+
+fn add_proxy(real: &AccountId, delegate: &AccountId) {
+	fund(real);
+	fund(delegate);
+	assert_ok!(Proxy::add_proxy(
+		RuntimeOrigin::signed(real.clone()),
+		MultiAddress::Id(delegate.clone()),
+		ProxyType::Any,
+		0
+	));
+}
+
+/// `delegate` sends 1 UNIT from `real` to a fresh account through `proxy.proxy`.
+fn proxied_transfer(delegate: &AccountId, real: &AccountId) -> DispatchResult {
+	let call = RuntimeCall::Balances(pallet_balances::Call::transfer_keep_alive {
+		dest: MultiAddress::Id(account(99)),
+		value: UNIT,
+	});
+	Proxy::proxy(RuntimeOrigin::signed(delegate.clone()), MultiAddress::Id(real.clone()), None, Box::new(call))
+}
+
+#[test]
+fn classical_delegate_cannot_act_for_bound_account() {
+	ext().execute_with(|| {
+		let (_, real) = alice();
+		let delegate = account(2);
+		add_proxy(&real, &delegate);
+
+		// Before binding: proxies work as today.
+		assert_ok!(proxied_transfer(&delegate, &real));
+
+		// After binding: the classical delegate is refused, through any wrapper.
+		bind(&real, &PqKey::new(1));
+		assert_eq!(
+			proxied_transfer(&delegate, &real),
+			Err(pallet_proxy::Error::<Runtime>::DelegateNotPostQuantum.into())
+		);
+		let batch = RuntimeCall::Utility(pallet_utility::Call::batch_all {
+			calls: vec![RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+				real: MultiAddress::Id(real.clone()),
+				force_proxy_type: None,
+				call: Box::new(transfer()),
+			})],
+		});
+		assert_eq!(
+			batch.dispatch(RuntimeOrigin::signed(delegate.clone())).unwrap_err().error,
+			pallet_proxy::Error::<Runtime>::DelegateNotPostQuantum.into()
+		);
+
+		// Once the delegate binds its own PQ key, it may act again.
+		bind(&delegate, &PqKey::new(2));
+		assert_ok!(proxied_transfer(&delegate, &real));
+	});
+}
+
+#[test]
+fn delegate_rule_only_applies_to_bound_accounts() {
+	ext().execute_with(|| {
+		let pq_delegate = account(2);
+		let classical_real = account(3);
+		bind(&pq_delegate, &PqKey::new(2));
+		// A bound delegate acting for an unbound account: unchanged.
+		add_proxy(&classical_real, &pq_delegate);
+		assert_ok!(proxied_transfer(&pq_delegate, &classical_real));
 	});
 }

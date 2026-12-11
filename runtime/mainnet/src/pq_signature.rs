@@ -70,3 +70,18 @@ impl Verify for ExtrinsicSignature {
 		}
 	}
 }
+
+/// Phase 1 delegate rule: once an account binds a post-quantum key, only delegates that have
+/// bound one too may act for it through `pallet_proxy`. Otherwise breaking a classical
+/// delegate's key would still give control of the account.
+///
+/// Keyless delegates (multisig and pure-proxy accounts) can't bind, so they can't act for a
+/// bound account either. The account's own PQ-signed calls (`remove_proxies` etc.) still work.
+pub struct PqDelegateRule;
+
+impl pallet_proxy::DelegateCheck<crate::AccountId> for PqDelegateRule {
+	fn can_act_for(delegate: &crate::AccountId, real: &crate::AccountId) -> bool {
+		!pallet_pq_keys::Pallet::<crate::Runtime>::is_bound(real)
+			|| pallet_pq_keys::Pallet::<crate::Runtime>::is_bound(delegate)
+	}
+}

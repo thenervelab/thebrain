@@ -2359,6 +2359,7 @@ impl pallet_proxy::Config for Runtime {
 	type AnnouncementDepositBase = AnnouncementDepositBase;
 	type AnnouncementDepositFactor = AnnouncementDepositFactor;
 	type ExistentialDeposit = ExistentialDeposit;
+	type DelegateCheck = pq_signature::PqDelegateRule;
 }
 
 // Create the runtime by composing the FRAME pallets that were previously configured.
