@@ -32,7 +32,31 @@ Added 2026-12-11, same machine and settings. Transactions sign the full payload 
 | 1,000,000 | 1,439.8 |
 | 3,932,160 (largest normal extrinsic) | 5,440.1 |
 
-Linear fit: **80.1 µs + 1.36 ns per byte**. This is the PQ verify weight used in #96 (`pallet_pq_keys::pq_verify_weight`), until it is re-measured on validator hardware.
+Linear fit: **80.1 µs + 1.36 ns per byte**.
+
+### Testnet validator (x86_64), 2026-12-11
+
+Same benchmark, same engine settings, on the testnet validator. Everything is about 6x slower than the laptop, ed25519 included, so the ratios hold:
+
+| Scheme | µs per verify | vs ed25519 |
+|---|---|---|
+| ed25519 (ed25519-zebra) | 245.9 | 1.0x |
+| ML-DSA-65 (fips204) | 519.9 | 2.1x |
+| ML-DSA-65 (ml-dsa) | 952.2 | 3.9x |
+| SLH-DSA-SHA2-128s | 3,829.4 | 15.6x |
+| SLH-DSA-SHAKE-128s | 6,983.0 | 28.4x |
+| SLH-DSA-SHA2-128f | 10,605.5 | 43.1x |
+
+| Signed bytes | µs per verify |
+|---|---|
+| 100 | 535.6 |
+| 1,000 | 548.7 |
+| 10,000 | 641.6 |
+| 100,000 | 1,562.0 |
+| 1,000,000 | 10,905.7 |
+| 3,932,160 | 41,805.2 |
+
+Linear fit: **511.6 µs + 10.49 ns per byte**. This is the PQ verify weight in #96 (`pallet_pq_keys::pq_verify_weight`), because weight must cover the slowest validator.
 
 ## What it means
 
