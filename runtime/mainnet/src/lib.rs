@@ -33,6 +33,8 @@ pub mod pq_extrinsic;
 mod pq_spike_tests;
 #[cfg(test)]
 mod fee_tests;
+#[cfg(test)]
+mod account_profile_tests;
 pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;
@@ -2471,6 +2473,7 @@ type Migrations = (
 	migrations::ActivateMinerPaymentBank<Runtime>,
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
 	migrations::SeedArionAdminAccounts<Runtime>,
+	pallet_account_profile::migrations::InitUsedChallengeCount<Runtime>,
 );
 
 /// Block type as expected by this runtime.
