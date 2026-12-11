@@ -128,6 +128,7 @@ impl Config for Test {
 	type DelegateCheck = ();
 	type AnnouncementDepositBase = ConstU64<1>;
 	type AnnouncementDepositFactor = ConstU64<1>;
+	type ExistentialDeposit = ConstU64<1>;
 }
 
 use super::{Call as ProxyCall, Event as ProxyEvent};
@@ -284,11 +285,14 @@ fn delayed_requires_pre_announcement() {
 		let e = Error::<Test>::Unannounced;
 		assert_noop!(Proxy::proxy(RuntimeOrigin::signed(2), 1, None, call.clone()), e);
 		let e = Error::<Test>::Unannounced;
-		assert_noop!(Proxy::proxy_announced(RuntimeOrigin::signed(0), 2, 1, None, call.clone()), e);
+		assert_noop!(Proxy::proxy_announced(RuntimeOrigin::signed(2), 2, 1, None, call.clone()), e);
 		let call_hash = BlakeTwo256::hash_of(&call);
 		assert_ok!(Proxy::announce(RuntimeOrigin::signed(2), 1, call_hash));
 		system::Pallet::<Test>::set_block_number(2);
-		assert_ok!(Proxy::proxy_announced(RuntimeOrigin::signed(0), 2, 1, None, call.clone()));
+		// Hippius: only the delegate may execute its own announced call.
+		let e = Error::<Test>::NotProxy;
+		assert_noop!(Proxy::proxy_announced(RuntimeOrigin::signed(0), 2, 1, None, call.clone()), e);
+		assert_ok!(Proxy::proxy_announced(RuntimeOrigin::signed(2), 2, 1, None, call.clone()));
 	});
 }
 
@@ -303,10 +307,10 @@ fn proxy_announced_removes_announcement_and_returns_deposit() {
 		assert_ok!(Proxy::announce(RuntimeOrigin::signed(3), 2, call_hash));
 		// Too early to execute announced call
 		let e = Error::<Test>::Unannounced;
-		assert_noop!(Proxy::proxy_announced(RuntimeOrigin::signed(0), 3, 1, None, call.clone()), e);
+		assert_noop!(Proxy::proxy_announced(RuntimeOrigin::signed(3), 3, 1, None, call.clone()), e);
 
 		system::Pallet::<Test>::set_block_number(2);
-		assert_ok!(Proxy::proxy_announced(RuntimeOrigin::signed(0), 3, 1, None, call.clone()));
+		assert_ok!(Proxy::proxy_announced(RuntimeOrigin::signed(3), 3, 1, None, call.clone()));
 		let announcements = Announcements::<Test>::get(3);
 		assert_eq!(announcements.0, vec![Announcement { real: 2, call_hash, height: 1 }]);
 		assert_eq!(Balances::reserved_balance(3), announcements.1);
