@@ -42,3 +42,8 @@ jobs:
       # unrelated to PRs under test.
       - name: Run runtime integration tests
         run: cargo test -p hippius-mainnet-runtime --test '*'
+
+      # Post-quantum primitives: the F1 account-ID guard and the NIST ACVP
+      # test-vector gate for the PQ signature candidates (fips204 / fips205).
+      - name: Run PQ primitives tests (F1 guard, ACVP vectors)
+        run: cargo test -p hippius-pq-primitives

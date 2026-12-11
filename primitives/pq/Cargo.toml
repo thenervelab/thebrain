@@ -1,0 +1,31 @@
+[package]
+name = "hippius-pq-primitives"
+version = { workspace = true }
+authors = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+description = "Post-quantum migration primitives: the F1 guard for account IDs"
+
+[dependencies]
+# Pinned to the exact version the node links (via ed25519-zebra 4.0.3 and schnorrkel 0.11.4).
+# The guard must decode exactly like the verify host functions do; see tests/pins.rs.
+# Side effect: an exact pin holds every 4.x user in the workspace (the node included) at 4.1.3.
+# To take a 4.1.x patch, bump this pin, rerun the guard tests, and update the pins test.
+curve25519-dalek = { version = "=4.1.3", default-features = false }
+
+[dev-dependencies]
+ed25519-zebra = "=4.0.3"
+schnorrkel = "=0.11.4"
+rand = "0.8"
+# PQ signature candidates, pinned exactly: tests/acvp.rs runs NIST ACVP vectors against these
+# versions, so a bump must pass the vectors again.
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
+fips205 = { version = "=0.5.0", default-features = false, features = ["slh-dsa-sha2-128s", "slh-dsa-shake-128s"] }
+serde_json = { workspace = true, features = ["std"] }
+hex = { workspace = true, features = ["std"] }
+
+[features]
+default = ["std"]
+std = []
