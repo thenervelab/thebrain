@@ -1,0 +1,27 @@
+[package]
+name = "hippius-pq-cli"
+version = "0.1.0"
+edition = "2021"
+authors = ["The Nerve Lab"]
+description = "SPIKE: bind ML-DSA-65 keys and send post-quantum signed transactions (Phase 0/8)"
+
+[[bin]]
+name = "hippius-pq"
+path = "src/main.rs"
+
+[dependencies]
+hippius-mainnet-runtime = { workspace = true, features = ["std"] }
+pallet-pq-keys = { workspace = true, features = ["std"] }
+pallet-balances = { workspace = true, features = ["std"] }
+pallet-transaction-payment = { workspace = true, features = ["std"] }
+frame-metadata-hash-extension = { workspace = true, features = ["std"] }
+frame-system = { workspace = true, features = ["std"] }
+sp-core = { workspace = true, features = ["std"] }
+sp-runtime = { workspace = true, features = ["std"] }
+codec = { workspace = true, features = ["std"] }
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65", "default-rng"] }
+clap = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+jsonrpsee = { workspace = true, features = ["http-client"] }
+serde_json = { workspace = true, features = ["std"] }
+hex = { workspace = true, features = ["std"] }

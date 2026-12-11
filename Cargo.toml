@@ -22,6 +22,7 @@ members = [
     "node",
     "runtime/mainnet",
     "pallets/*",
+    "tools/pq-cli",
     "hippius-types",
     "precompiles/pallet-democracy",
     "precompiles/batch",
