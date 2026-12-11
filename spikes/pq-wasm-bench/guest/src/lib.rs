@@ -136,3 +136,32 @@ macro_rules! slh {
 slh!(slh_dsa_sha2_128s, S2S_PK, S2S_SIG, prepare_slh_sha2_128s, bench_slh_sha2_128s);
 slh!(slh_dsa_shake_128s, SKS_PK, SKS_SIG, prepare_slh_shake_128s, bench_slh_shake_128s);
 slh!(slh_dsa_sha2_128f, S2F_PK, S2F_SIG, prepare_slh_sha2_128f, bench_slh_sha2_128f);
+
+// ---- fips204 by message length (full-payload signing: verify cost grows with the payload) ----
+static mut BIG: [u8; 4 << 20] = [0; 4 << 20];
+static mut BIG_LEN: usize = 0;
+static mut L_PK: Option<ml_dsa_65::PublicKey> = None;
+static mut L_SIG: [u8; ml_dsa_65::SIG_LEN] = [0; ml_dsa_65::SIG_LEN];
+
+#[no_mangle]
+pub extern "C" fn prepare_fips204_len(len: u32) -> u32 {
+	let len = (len as usize).min(4 << 20);
+	let mut rng = ChaCha20Rng::seed_from_u64(2);
+	let (pk, sk) = ml_dsa_65::try_keygen_with_rng(&mut rng).unwrap();
+	unsafe {
+		for (i, b) in BIG[..len].iter_mut().enumerate() {
+			*b = i as u8;
+		}
+		BIG_LEN = len;
+		L_SIG = sk.try_sign_with_rng(&mut rng, &BIG[..len], CTX).unwrap();
+		L_PK = Some(pk);
+	}
+	1
+}
+
+#[no_mangle]
+pub extern "C" fn bench_fips204_len(n: u32) -> u32 {
+	let pk = unsafe { L_PK.as_ref().unwrap() };
+	let (msg, sig) = unsafe { (&BIG[..BIG_LEN], &L_SIG) };
+	(0..n).filter(|_| pk.verify(msg, sig, CTX)).count() as u32
+}

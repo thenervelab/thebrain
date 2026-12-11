@@ -19,6 +19,21 @@ Measured 2026-12-08 on an Apple M-series laptop (aarch64), wasmtime 8.0.1 (the n
 
 The SLH-DSA rows were added 2026-12-09, on the same machine and settings, averaged over 1,000 verifications. Two runs agreed within 2%.
 
+### ML-DSA-65 by message length
+
+Added 2026-12-11, same machine and settings. Transactions sign the full payload (no 256-byte hashing), so verification cost grows with transaction size:
+
+| Signed bytes | µs per verify |
+|---|---|
+| 100 | 81.3 |
+| 1,000 | 82.4 |
+| 10,000 | 94.8 |
+| 100,000 | 215.7 |
+| 1,000,000 | 1,439.8 |
+| 3,932,160 (largest normal extrinsic) | 5,440.1 |
+
+Linear fit: **80.1 µs + 1.36 ns per byte**. This is the PQ verify weight used in #96 (`pallet_pq_keys::pq_verify_weight`), until it is re-measured on validator hardware.
+
 ## What it means
 
 - **No host function is needed for ML-DSA-65.** Verifying in Wasm costs 1.7x an ed25519 verify with `fips204`. A hybrid ML-DSA-65 + Ed25519 signature is about 130 µs, still well within one extrinsic's budget. Staying in Wasm also avoids the CPU-dependent native code paths behind RUSTSEC-2026-0125.
