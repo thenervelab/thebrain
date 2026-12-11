@@ -24,10 +24,12 @@ pub type PqPublicKey = frame_support::BoundedVec<u8, frame_support::traits::Cons
 pub type PqSignature = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ SIG_LEN as u32 }>>;
 
 /// Measured ML-DSA-65 (`fips204` 0.5.0) verification cost in the node's Wasm engine (wasmtime
-/// 8.0.1, cranelift speed, no SIMD): 80.1 µs + 1.36 ns per signed byte (spikes/pq-wasm-bench in
-/// #93, Apple M-series, 2026-12-11). TODO before Phase 1 ships: re-measure on validator hardware.
-pub const VERIFY_BASE_PS: u64 = 80_100_000;
-pub const VERIFY_PER_BYTE_PS: u64 = 1_360;
+/// 8.0.1, cranelift speed, no SIMD), from spikes/pq-wasm-bench in #93 (2026-12-11):
+/// - testnet validator (x86_64): 511.6 µs + 10.49 ns per signed byte  <- used here
+/// - Apple M-series laptop:       80.1 µs +  1.36 ns per signed byte
+/// Weight must cover the slowest validator, so this uses the testnet figures.
+pub const VERIFY_BASE_PS: u64 = 511_600_000;
+pub const VERIFY_PER_BYTE_PS: u64 = 10_490;
 
 /// Weight of verifying a PQ transaction signature over `len` bytes, plus reading the bound key.
 pub fn pq_verify_weight<T: frame_system::Config>(len: usize) -> frame_support::weights::Weight {
