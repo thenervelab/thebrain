@@ -329,3 +329,87 @@ fn delegate_rule_only_applies_to_bound_accounts() {
 		assert_ok!(proxied_transfer(&pq_delegate, &classical_real));
 	});
 }
+
+fn proof_for(who: &AccountId, key: &PqKey) -> (pallet_pq_keys::PqPublicKey, pallet_pq_keys::PqSignature) {
+	let proof = key.sign(&PqKeys::bind_message(who), pallet_pq_keys::BIND_CONTEXT);
+	(key.1.clone().try_into().unwrap(), proof.try_into().unwrap())
+}
+
+fn signs_as(who: &AccountId, by: By) -> bool {
+	signer_of(signed_xt(who, transfer(), 0, by)).as_ref() == Some(who)
+}
+
+#[test]
+fn owner_can_rotate_their_pq_key() {
+	ext().execute_with(|| {
+		let (_, who) = alice();
+		let (old, new) = (PqKey::new(1), PqKey::new(2));
+
+		// Only bound accounts can rotate.
+		let (pk, proof) = proof_for(&who, &new);
+		assert_eq!(
+			PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk.clone(), proof.clone()),
+			Err(pallet_pq_keys::Error::<Runtime>::NotBound.into())
+		);
+		bind(&who, &old);
+
+		// The new key must come with its own proof of possession.
+		let (_, old_proof) = proof_for(&who, &old);
+		assert_eq!(
+			PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk.clone(), old_proof),
+			Err(pallet_pq_keys::Error::<Runtime>::InvalidProof.into())
+		);
+		assert_ok!(PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof));
+		assert!(signs_as(&who, By::Pq(&new)));
+		assert!(!signs_as(&who, By::Pq(&old)));
+	});
+}
+
+#[test]
+fn root_can_recover_an_account_with_a_lost_pq_key() {
+	ext().execute_with(|| {
+		let (_, who) = alice();
+		let (lost, replacement) = (PqKey::new(1), PqKey::new(2));
+		bind(&who, &lost);
+		let (pk, proof) = proof_for(&who, &replacement);
+
+		// Root only.
+		assert!(PqKeys::force_set_pq_key(RuntimeOrigin::signed(who.clone()), who.clone(), pk.clone(), proof.clone())
+			.is_err());
+		// The replacement key's holder must sign the proof, even for root.
+		let (_, bad) = proof_for(&account(9), &replacement);
+		assert_eq!(
+			PqKeys::force_set_pq_key(RuntimeOrigin::root(), who.clone(), pk.clone(), bad),
+			Err(pallet_pq_keys::Error::<Runtime>::InvalidProof.into())
+		);
+		assert_ok!(PqKeys::force_set_pq_key(RuntimeOrigin::root(), who.clone(), pk, proof));
+		assert!(signs_as(&who, By::Pq(&replacement)));
+		assert!(!signs_as(&who, By::Pq(&lost)));
+	});
+}
+
+#[test]
+fn classical_freeze_rejects_classical_signatures_for_everyone_and_is_reversible() {
+	ext().execute_with(|| {
+		let (pair, unbound) = alice();
+		let bound_pair = sr25519::Pair::from_seed(&[2; 32]);
+		let bound = AccountId::from(bound_pair.public());
+		let key = PqKey::new(2);
+		bind(&bound, &key);
+
+		assert!(PqKeys::set_classical_frozen(RuntimeOrigin::signed(unbound.clone()), true).is_err());
+		assert_ok!(PqKeys::set_classical_frozen(RuntimeOrigin::root(), true));
+		assert!(!signs_as(&unbound, By::Sr(&pair)), "frozen: unbound classical rejected");
+		assert!(signs_as(&bound, By::Pq(&key)), "frozen: PQ unaffected");
+
+		// Frozen-out accounts come back through root recovery.
+		let rescue = PqKey::new(3);
+		let (pk, proof) = proof_for(&unbound, &rescue);
+		assert_ok!(PqKeys::force_set_pq_key(RuntimeOrigin::root(), unbound.clone(), pk, proof));
+		assert!(signs_as(&unbound, By::Pq(&rescue)));
+
+		assert_ok!(PqKeys::set_classical_frozen(RuntimeOrigin::root(), false));
+		let other = sr25519::Pair::from_seed(&[4; 32]);
+		assert!(signs_as(&AccountId::from(other.public()), By::Sr(&other)), "unfrozen: classical works again");
+	});
+}

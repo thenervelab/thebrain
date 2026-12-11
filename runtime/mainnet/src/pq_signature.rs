@@ -59,11 +59,10 @@ impl Verify for ExtrinsicSignature {
 	type Signer = MultiSigner;
 
 	fn verify<L: Lazy<[u8]>>(&self, msg: L, signer: &AccountId) -> bool {
-		let bound = pallet_pq_keys::Pallet::<Runtime>::is_bound(signer);
 		match (self, self.classical()) {
-			// A bound account is post-quantum only.
-			(_, Some(_)) if bound => false,
-			(_, Some(sig)) => sig.verify(msg, signer),
+			// Classical signatures fail for bound accounts (post-quantum only) and, once root
+			// sets the freeze, for every account.
+			(_, Some(sig)) => pallet_pq_keys::Pallet::<Runtime>::classical_allowed(signer) && sig.verify(msg, signer),
 			// ML-DSA signs the full payload, which `Verify` never sees (payloads over 256 bytes
 			// arrive hashed). `pq_extrinsic::UncheckedExtrinsic::check` verifies it instead.
 			_ => false,

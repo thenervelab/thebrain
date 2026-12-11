@@ -69,17 +69,31 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type PqKeyOf<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, PqPublicKey>;
 
+	/// When true, classical (ed25519/sr25519/ecdsa) transaction signatures are rejected for every
+	/// account, bound or not. Root-only and reversible. Unbound accounts can then only be
+	/// recovered by root ([`Pallet::force_set_pq_key`]).
+	#[pallet::storage]
+	pub type ClassicalFrozen<T: Config> = StorageValue<_, bool, ValueQuery>;
+
 	#[pallet::event]
 	#[pallet::generate_deposit(pub(super) fn deposit_event)]
 	pub enum Event<T: Config> {
 		/// An ML-DSA-65 key was bound to `who`. Classical signatures for `who` now fail.
 		PqKeyBound { who: T::AccountId },
+		/// `who` replaced its ML-DSA-65 key.
+		PqKeyRotated { who: T::AccountId },
+		/// Root set `who`'s ML-DSA-65 key (recovery).
+		PqKeyForceSet { who: T::AccountId },
+		/// Root switched the classical-signature freeze on or off.
+		ClassicalFrozenSet { frozen: bool },
 	}
 
 	#[pallet::error]
 	pub enum Error<T> {
 		AlreadyBound,
 		InvalidProof,
+		/// The account has no ML-DSA-65 key to rotate.
+		NotBound,
 	}
 
 	#[pallet::call]
@@ -92,12 +106,51 @@ pub mod pallet {
 		pub fn bind_pq_key(origin: OriginFor<T>, public: PqPublicKey, proof: PqSignature) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 			ensure!(!PqKeyOf::<T>::contains_key(&who), Error::<T>::AlreadyBound);
-			ensure!(
-				verify_ml_dsa_65(&public, &proof, &Self::bind_message(&who), BIND_CONTEXT),
-				Error::<T>::InvalidProof
-			);
+			Self::ensure_proof(&who, &public, &proof)?;
 			PqKeyOf::<T>::insert(&who, public);
 			Self::deposit_event(Event::PqKeyBound { who });
+			Ok(())
+		}
+
+		/// Replaces the caller's ML-DSA-65 key. The call itself is signed with the current
+		/// ML-DSA key (bound accounts can't sign any other way); `proof` proves possession of
+		/// the new one, as in [`Pallet::bind_pq_key`].
+		#[pallet::call_index(1)]
+		#[pallet::weight(Weight::from_parts(2_000_000_000, 0).saturating_add(T::DbWeight::get().reads_writes(2, 1)))]
+		pub fn rotate_pq_key(origin: OriginFor<T>, public: PqPublicKey, proof: PqSignature) -> DispatchResult {
+			let who = ensure_signed(origin)?;
+			ensure!(PqKeyOf::<T>::contains_key(&who), Error::<T>::NotBound);
+			Self::ensure_proof(&who, &public, &proof)?;
+			PqKeyOf::<T>::insert(&who, public);
+			Self::deposit_event(Event::PqKeyRotated { who });
+			Ok(())
+		}
+
+		/// Root recovery: sets `who`'s ML-DSA-65 key, whether or not one is bound. For an
+		/// owner who lost their PQ key, or an unbound account after the classical freeze. The
+		/// new key's holder must still sign `proof`, so root can't set a key nobody holds.
+		#[pallet::call_index(2)]
+		#[pallet::weight(Weight::from_parts(2_000_000_000, 0).saturating_add(T::DbWeight::get().reads_writes(2, 1)))]
+		pub fn force_set_pq_key(
+			origin: OriginFor<T>,
+			who: T::AccountId,
+			public: PqPublicKey,
+			proof: PqSignature,
+		) -> DispatchResult {
+			ensure_root(origin)?;
+			Self::ensure_proof(&who, &public, &proof)?;
+			PqKeyOf::<T>::insert(&who, public);
+			Self::deposit_event(Event::PqKeyForceSet { who });
+			Ok(())
+		}
+
+		/// Root switch for the classical-signature freeze (see [`ClassicalFrozen`]).
+		#[pallet::call_index(3)]
+		#[pallet::weight(T::DbWeight::get().writes(1))]
+		pub fn set_classical_frozen(origin: OriginFor<T>, frozen: bool) -> DispatchResult {
+			ensure_root(origin)?;
+			ClassicalFrozen::<T>::put(frozen);
+			Self::deposit_event(Event::ClassicalFrozenSet { frozen });
 			Ok(())
 		}
 	}
@@ -110,6 +163,19 @@ pub mod pallet {
 
 		pub fn is_bound(who: &T::AccountId) -> bool {
 			PqKeyOf::<T>::contains_key(who)
+		}
+
+		/// Whether `who` may sign a transaction with a classical key: unbound, and no freeze.
+		pub fn classical_allowed(who: &T::AccountId) -> bool {
+			!ClassicalFrozen::<T>::get() && !Self::is_bound(who)
+		}
+
+		fn ensure_proof(who: &T::AccountId, public: &PqPublicKey, proof: &PqSignature) -> DispatchResult {
+			ensure!(
+				verify_ml_dsa_65(public, proof, &Self::bind_message(who), BIND_CONTEXT),
+				Error::<T>::InvalidProof
+			);
+			Ok(())
 		}
 
 		/// Verifies a transaction signature against `who`'s bound key. False if `who` is unbound.
