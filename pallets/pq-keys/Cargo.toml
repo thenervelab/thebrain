@@ -1,0 +1,27 @@
+[package]
+name = "pallet-pq-keys"
+version = "0.1.0"
+edition = "2021"
+authors = ["The Nerve Lab"]
+description = "SPIKE: bind an ML-DSA-65 public key to an existing account (post-quantum migration, Phase 0)"
+
+[dependencies]
+codec = { workspace = true }
+scale-info = { workspace = true }
+frame-support = { workspace = true }
+frame-system = { workspace = true }
+sp-runtime = { default-features = false, workspace = true }
+sp-std = { workspace = true }
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
+
+[features]
+default = ["std"]
+std = [
+	"codec/std",
+	"scale-info/std",
+	"frame-support/std",
+	"frame-system/std",
+	"sp-runtime/std",
+	"sp-std/std",
+]
+try-runtime = ["frame-support/try-runtime"]

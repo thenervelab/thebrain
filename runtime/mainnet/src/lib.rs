@@ -27,6 +27,9 @@ pub mod impls;
 pub mod migrations;
 pub mod precompiles;
 pub mod signed_extensions;
+pub mod pq_signature;
+#[cfg(test)]
+mod pq_spike_tests;
 #[cfg(test)]
 mod fee_tests;
 pub use signed_extensions::CheckSender;
@@ -1707,7 +1710,7 @@ where
 		let signature = raw_payload.using_encoded(|payload| C::sign(payload, public))?;
 		let address = Indices::unlookup(account);
 		let (call, extra, _) = raw_payload.deconstruct();
-		Some((call, (address, signature, extra)))
+		Some((call, (address, signature.into(), extra)))
 	}
 }
 
@@ -2358,6 +2361,10 @@ impl pallet_proxy::Config for Runtime {
 }
 
 // Create the runtime by composing the FRAME pallets that were previously configured.
+impl pallet_pq_keys::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+}
+
 construct_runtime!(
 	pub enum Runtime {
 		System: frame_system = 1,
@@ -2428,6 +2435,7 @@ construct_runtime!(
 		PalletCalendar: pallet_calendar = 78,
 		ComputeScoring: pallet_compute_scoring = 79,
 		Hippocampus: pallet_hippocampus = 80,
+		PqKeys: pallet_pq_keys = 81,
 	}
 );
 
@@ -2481,8 +2489,12 @@ pub type SignedExtra = (
 	frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
 );
 /// Unchecked extrinsic type as expected by this runtime.
-pub type UncheckedExtrinsic =
-	fp_self_contained::UncheckedExtrinsic<Address, RuntimeCall, Signature, SignedExtra>;
+pub type UncheckedExtrinsic = fp_self_contained::UncheckedExtrinsic<
+	Address,
+	RuntimeCall,
+	pq_signature::ExtrinsicSignature,
+	SignedExtra,
+>;
 /// Extrinsic type that has already been checked.
 pub type CheckedExtrinsic =
 	fp_self_contained::CheckedExtrinsic<AccountId, RuntimeCall, SignedExtra, H160>;

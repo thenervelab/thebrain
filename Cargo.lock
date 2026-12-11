@@ -3240,6 +3240,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fips204"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a823e139c2d539b1b735d31cdce8b0b356671585eac3d54dec79d1d15052093b"
+dependencies = [
+ "rand_core 0.6.4",
+ "sha3",
+ "zeroize",
+]
+
+[[package]]
 name = "fixed"
 version = "1.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4575,6 +4586,7 @@ name = "hippius-mainnet-runtime"
 version = "2.0.0"
 dependencies = [
  "evm-tracer",
+ "fips204",
  "fixed",
  "fp-evm",
  "fp-rpc",
@@ -4655,6 +4667,7 @@ dependencies = [
  "pallet-nomination-pools",
  "pallet-notifications",
  "pallet-offences",
+ "pallet-pq-keys",
  "pallet-preimage",
  "pallet-proxy 37.0.0",
  "pallet-rankings",
@@ -9305,6 +9318,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-pq-keys"
+version = "0.1.0"
+dependencies = [
+ "fips204",
+ "frame-support 37.1.0",
+ "frame-system 37.1.0",
+ "parity-scale-codec",
+ "scale-info",
+ "sp-runtime 39.0.3",
+ "sp-std 14.0.0 (git+https://github.com/paritytech/polkadot-sdk?branch=stable2407)",
+]
+
+[[package]]
 name = "pallet-preimage"
 version = "37.0.0"
 source = "git+https://github.com/paritytech/polkadot-sdk?branch=stable2407#92be93c7cb34d6a2c30639cd17994f589c3cdc60"
@@ -9847,7 +9873,7 @@ checksum = "4e69bf016dc406eff7d53a7d3f7cf1c2e72c82b9088aac1118591e36dd2cd3e9"
 dependencies = [
  "bitcoin_hashes",
  "rand 0.8.5",
- "rand_core 0.5.1",
+ "rand_core 0.6.4",
  "serde",
  "unicode-normalization",
 ]
@@ -13795,12 +13821,13 @@ dependencies = [
 
 [[package]]
 name = "sha3"
-version = "0.10.8"
+version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75872d278a8f37ef87fa0ddbda7802605cb18344497949862c0d4dcb291eba60"
+checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
 dependencies = [
  "digest 0.10.7",
  "keccak",
+ "zeroize",
 ]
 
 [[package]]

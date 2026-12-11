@@ -99,6 +99,7 @@ hippius-crypto-primitives = { workspace = true }
 pallet-alpha-bridge = { workspace = true }
 pallet-hippocampus = { workspace = true }
 pallet-utils = { workspace = true }
+pallet-pq-keys = { workspace = true }
 pallet-registration = { workspace = true }
 pallet-arion = { workspace = true }
 pallet-compute-scoring = { workspace = true }
@@ -184,6 +185,7 @@ serde_json = { workspace = true, features = ["std"] }
 # Integration tests compute expected payouts with the same money math the
 # pallets use on-chain.
 payment-math = { workspace = true, features = ["std"] }
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
 
 [features]
 runtime-benchmarks = [
@@ -367,6 +369,7 @@ std = [
     "pallet-notifications/std",
     "pallet-account-profile/std",
     "pallet-utils/std",
+    "pallet-pq-keys/std",
     "pallet-compute-scoring/std",
     "pallet-rankings/std",
     #"pallet-backup/std",

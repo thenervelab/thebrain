@@ -1,0 +1,102 @@
+//! SPIKE (Phase 0, not for production): bind an ML-DSA-65 public key to an existing account.
+//!
+//! "Bind in place": the account keeps its address, balances, stake and registrations. Binding
+//! stores the account's ML-DSA-65 public key once, so a post-quantum transaction carries only the
+//! 3,309-byte signature. Once an account is bound, the runtime's extrinsic signature type rejects
+//! classical (ed25519/sr25519/ecdsa) signatures for it.
+//!
+//! Not production-ready: unbenchmarked weights, no key rotation or recovery, no freeze switch,
+//! no proxy/multisig delegate filter, no hybrid signature.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+
+pub use pallet::*;
+
+use fips204::ml_dsa_65::{PublicKey, PK_LEN, SIG_LEN};
+use fips204::traits::{SerDes, Verifier};
+
+/// ML-DSA context string for transaction signatures (FIPS 204 "pure" mode, no pre-hash).
+pub const TX_CONTEXT: &[u8] = b"hippius/pq/tx/v1";
+/// ML-DSA context string for the proof of possession submitted with `bind_pq_key`.
+pub const BIND_CONTEXT: &[u8] = b"hippius/pq/bind/v1";
+
+pub type PqPublicKey = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ PK_LEN as u32 }>>;
+pub type PqSignature = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ SIG_LEN as u32 }>>;
+
+/// Verifies an ML-DSA-65 signature. Wrong-length keys or signatures fail.
+pub fn verify_ml_dsa_65(public: &[u8], sig: &[u8], msg: &[u8], ctx: &[u8]) -> bool {
+	let (Ok(pk), Ok(sig)) = (<[u8; PK_LEN]>::try_from(public), <[u8; SIG_LEN]>::try_from(sig)) else {
+		return false;
+	};
+	PublicKey::try_from_bytes(pk).map_or(false, |pk| pk.verify(msg, &sig, ctx))
+}
+
+#[frame_support::pallet]
+pub mod pallet {
+	use super::*;
+	use codec::Encode;
+	use frame_support::pallet_prelude::*;
+	use frame_system::pallet_prelude::*;
+	use sp_runtime::traits::Zero;
+
+	#[pallet::pallet]
+	pub struct Pallet<T>(_);
+
+	#[pallet::config]
+	pub trait Config: frame_system::Config {
+		type RuntimeEvent: From<Event<Self>> + IsType<<Self as frame_system::Config>::RuntimeEvent>;
+	}
+
+	/// The ML-DSA-65 public key bound to an account.
+	#[pallet::storage]
+	pub type PqKeyOf<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, PqPublicKey>;
+
+	#[pallet::event]
+	#[pallet::generate_deposit(pub(super) fn deposit_event)]
+	pub enum Event<T: Config> {
+		/// An ML-DSA-65 key was bound to `who`. Classical signatures for `who` now fail.
+		PqKeyBound { who: T::AccountId },
+	}
+
+	#[pallet::error]
+	pub enum Error<T> {
+		AlreadyBound,
+		InvalidProof,
+	}
+
+	#[pallet::call]
+	impl<T: Config> Pallet<T> {
+		/// Binds `public` to the caller. Signed by the caller's current (classical) key, and
+		/// `proof` is an ML-DSA-65 signature over [`Pallet::bind_message`], proving the caller
+		/// holds the matching secret key.
+		#[pallet::call_index(0)]
+		#[pallet::weight(Weight::from_parts(2_000_000_000, 0).saturating_add(T::DbWeight::get().reads_writes(2, 1)))]
+		pub fn bind_pq_key(origin: OriginFor<T>, public: PqPublicKey, proof: PqSignature) -> DispatchResult {
+			let who = ensure_signed(origin)?;
+			ensure!(!PqKeyOf::<T>::contains_key(&who), Error::<T>::AlreadyBound);
+			ensure!(
+				verify_ml_dsa_65(&public, &proof, &Self::bind_message(&who), BIND_CONTEXT),
+				Error::<T>::InvalidProof
+			);
+			PqKeyOf::<T>::insert(&who, public);
+			Self::deposit_event(Event::PqKeyBound { who });
+			Ok(())
+		}
+	}
+
+	impl<T: Config> Pallet<T> {
+		/// What the proof of possession signs: genesis hash (no cross-chain replay) and account.
+		pub fn bind_message(who: &T::AccountId) -> sp_std::vec::Vec<u8> {
+			(frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero()), who).encode()
+		}
+
+		pub fn is_bound(who: &T::AccountId) -> bool {
+			PqKeyOf::<T>::contains_key(who)
+		}
+
+		/// Verifies a transaction signature against `who`'s bound key. False if `who` is unbound.
+		pub fn verify_tx(who: &T::AccountId, sig: &[u8], msg: &[u8]) -> bool {
+			PqKeyOf::<T>::get(who).map_or(false, |pk| verify_ml_dsa_65(&pk, sig, msg, TX_CONTEXT))
+		}
+	}
+}

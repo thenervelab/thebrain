@@ -368,6 +368,7 @@ pallet-ip = { path = "pallets/ip", default-features = false }
 pallet-calendar = { path = "pallets/calendar", default-features = false }
 pallet-rankings   = { path = "pallets/ranking", default-features = false }
 pallet-utils  = { path = "pallets/utils", default-features = false }
+pallet-pq-keys = { path = "pallets/pq-keys", default-features = false }
 pallet-oracle = { path = "pallets/oracles", default-features = false }
 pallet-account-profile  = { path = "pallets/account-profile", default-features = false }
 pallet-notifications  = { path = "pallets/notifications", default-features = false }
