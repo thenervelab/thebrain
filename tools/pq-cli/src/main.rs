@@ -72,6 +72,35 @@ enum Cmd {
 		#[arg(long)]
 		account: String,
 	},
+	/// Replace a bound account's ML-DSA-65 key (signed with the current one).
+	Rotate {
+		#[arg(long)]
+		account: String,
+		#[arg(long)]
+		pq_seed: String,
+		#[arg(long)]
+		new_pq_seed: String,
+	},
+	/// A bound account adds an `Any` proxy (ML-DSA-65 signed).
+	PqAddProxy {
+		#[arg(long)]
+		account: String,
+		#[arg(long)]
+		pq_seed: String,
+		#[arg(long)]
+		delegate: String,
+	},
+	/// An sr25519 delegate sends from `real` through `proxy.proxy`.
+	ProxyTransfer {
+		#[arg(long)]
+		suri: String,
+		#[arg(long)]
+		real: String,
+		#[arg(long)]
+		to: String,
+		#[arg(long)]
+		amount: u128,
+	},
 }
 
 struct PqKey(ml_dsa_65::PrivateKey, Vec<u8>);
@@ -283,6 +312,48 @@ async fn main() {
 			let n = node.nonce(&who).await;
 			report(&node, &who, n, node.submit_classical(&pair, call).await).await
 				&& node.is_bound(&who).await
+		},
+		Cmd::Rotate { account: a, pq_seed, new_pq_seed } => {
+			let who = account(&a);
+			let (key, new) = (PqKey::from_seed(&pq_seed), PqKey::from_seed(&new_pq_seed));
+			let proof = new.sign(&(node.genesis, &who).encode(), pallet_pq_keys::BIND_CONTEXT);
+			let call = RuntimeCall::PqKeys(pallet_pq_keys::Call::rotate_pq_key {
+				public: new.1.clone().try_into().unwrap(),
+				proof: proof.try_into().unwrap(),
+			});
+			println!("rotate ML-DSA-65 key of {}", who.to_ss58check());
+			let n = node.nonce(&who).await;
+			report(&node, &who, n, node.submit_pq(&who, &key, call).await).await
+		},
+		Cmd::PqAddProxy { account: a, pq_seed, delegate } => {
+			let who = account(&a);
+			let call = RuntimeCall::Proxy(pallet_proxy::Call::add_proxy {
+				delegate: MultiAddress::Id(account(&delegate)),
+				proxy_type: hippius_mainnet_runtime::ProxyType::Any,
+				delay: 0,
+			});
+			println!("{} adds {} as Any proxy (ML-DSA-65 signed)", who.to_ss58check(), account(&delegate).to_ss58check());
+			let n = node.nonce(&who).await;
+			report(&node, &who, n, node.submit_pq(&who, &PqKey::from_seed(&pq_seed), call).await).await
+		},
+		Cmd::ProxyTransfer { suri, real, to, amount } => {
+			let pair = sr25519::Pair::from_string(&suri, None).expect("SURI");
+			let who: AccountId = pair.public().into();
+			let (real, dest) = (account(&real), account(&to));
+			println!("{} sends {amount} UNIT from {} via proxy (sr25519)", who.to_ss58check(), real.to_ss58check());
+			let call = RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+				real: MultiAddress::Id(real),
+				force_proxy_type: None,
+				call: Box::new(transfer_call(&to, amount)),
+			});
+			let before = node.account_info(&dest).await.1;
+			let n = node.nonce(&who).await;
+			// Included is not enough: a refused proxy call is included and fails on dispatch.
+			report(&node, &who, n, node.submit_classical(&pair, call).await).await && {
+				let moved = node.account_info(&dest).await.1 == before + amount * UNIT;
+				println!("  {}", if moved { "funds moved" } else { "dispatch failed: no funds moved" });
+				moved
+			}
 		},
 		Cmd::PqTransfer { account: a, pq_seed, to, amount } => {
 			let who = account(&a);

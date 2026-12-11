@@ -1,0 +1,84 @@
+//! Benchmarks for pallet-pq-keys.
+//!
+//! The three key-setting calls are dominated by one ML-DSA-65 verification (the proof of
+//! possession over the 64-byte [`Pallet::bind_message`]). Each is posed at its most expensive
+//! path: `force_set_pq_key` replaces an existing key.
+//!
+//! Run:
+//!
+//! ```text
+//! cargo build --release --features runtime-benchmarks
+//! ./target/release/hippius benchmark pallet \
+//!     --chain benchmark \
+//!     --pallet pallet_pq_keys \
+//!     --extrinsic '*' \
+//!     --steps 50 --repeat 20
+//! ```
+
+#![cfg(feature = "runtime-benchmarks")]
+
+use super::*;
+use crate::pallet::{ClassicalFrozen, Pallet as PqKeys, PqKeyOf};
+use fips204::ml_dsa_65;
+use fips204::traits::{KeyGen, SerDes, Signer};
+use frame_benchmarking::v2::*;
+use frame_system::RawOrigin;
+
+/// A deterministic ML-DSA-65 key and its proof of possession for `who`.
+fn key_and_proof<T: Config>(seed: u8, who: &T::AccountId) -> (PqPublicKey, PqSignature) {
+	let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[seed; 32]);
+	let proof = sk
+		.try_sign_with_seed(&[7; 32], &PqKeys::<T>::bind_message(who), BIND_CONTEXT)
+		.expect("ML-DSA signing");
+	(pk.into_bytes().to_vec().try_into().unwrap(), proof.to_vec().try_into().unwrap())
+}
+
+#[benchmarks]
+mod benchmarks {
+	use super::*;
+
+	#[benchmark]
+	fn bind_pq_key() {
+		let who: T::AccountId = whitelisted_caller();
+		let (pk, proof) = key_and_proof::<T>(1, &who);
+
+		#[extrinsic_call]
+		_(RawOrigin::Signed(who.clone()), pk, proof);
+
+		assert!(PqKeys::<T>::is_bound(&who));
+	}
+
+	#[benchmark]
+	fn rotate_pq_key() {
+		let who: T::AccountId = whitelisted_caller();
+		let (old, _) = key_and_proof::<T>(1, &who);
+		PqKeyOf::<T>::insert(&who, old.clone());
+		let (pk, proof) = key_and_proof::<T>(2, &who);
+
+		#[extrinsic_call]
+		_(RawOrigin::Signed(who.clone()), pk.clone(), proof);
+
+		assert_eq!(PqKeyOf::<T>::get(&who), Some(pk));
+	}
+
+	#[benchmark]
+	fn force_set_pq_key() {
+		let who: T::AccountId = account("who", 0, 0);
+		let (old, _) = key_and_proof::<T>(1, &who);
+		PqKeyOf::<T>::insert(&who, old);
+		let (pk, proof) = key_and_proof::<T>(2, &who);
+
+		#[extrinsic_call]
+		_(RawOrigin::Root, who.clone(), pk.clone(), proof);
+
+		assert_eq!(PqKeyOf::<T>::get(&who), Some(pk));
+	}
+
+	#[benchmark]
+	fn set_classical_frozen() {
+		#[extrinsic_call]
+		_(RawOrigin::Root, true);
+
+		assert!(ClassicalFrozen::<T>::get());
+	}
+}

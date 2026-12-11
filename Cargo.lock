@@ -4737,6 +4737,7 @@ dependencies = [
  "jsonrpsee 0.23.2",
  "pallet-balances 38.0.1",
  "pallet-pq-keys",
+ "pallet-proxy 37.0.0",
  "pallet-transaction-payment 37.0.1",
  "parity-scale-codec",
  "serde_json",
@@ -9433,6 +9434,7 @@ name = "pallet-pq-keys"
 version = "0.1.0"
 dependencies = [
  "fips204",
+ "frame-benchmarking 37.0.0",
  "frame-support 37.1.0",
  "frame-system 37.1.0",
  "parity-scale-codec",

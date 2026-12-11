@@ -213,6 +213,7 @@ runtime-benchmarks = [
     "pallet-marketplace/runtime-benchmarks",
     "pallet-arion/runtime-benchmarks",
     "pallet-hippocampus/runtime-benchmarks",
+    "pallet-pq-keys/runtime-benchmarks",
 
     "xcm-builder/runtime-benchmarks",
 ]

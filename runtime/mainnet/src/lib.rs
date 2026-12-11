@@ -2365,6 +2365,7 @@ impl pallet_proxy::Config for Runtime {
 // Create the runtime by composing the FRAME pallets that were previously configured.
 impl pallet_pq_keys::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
+	type WeightInfo = pallet_pq_keys::weights::SubstrateWeight<Runtime>;
 }
 
 construct_runtime!(
@@ -3062,6 +3063,7 @@ mod benches {
 		[pallet_marketplace, Marketplace]
 		[pallet_arion, Arion]
 		[pallet_hippocampus, Hippocampus]
+		[pallet_pq_keys, PqKeys]
 	);
 }
 

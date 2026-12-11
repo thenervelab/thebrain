@@ -49,6 +49,11 @@ pub fn verify_ml_dsa_65(public: &[u8], sig: &[u8], msg: &[u8], ctx: &[u8]) -> bo
 	PublicKey::try_from_bytes(pk).map_or(false, |pk| pk.verify(msg, &sig, ctx))
 }
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
+pub mod weights;
+pub use weights::WeightInfo;
+
 #[frame_support::pallet]
 pub mod pallet {
 	use super::*;
@@ -63,6 +68,7 @@ pub mod pallet {
 	#[pallet::config]
 	pub trait Config: frame_system::Config {
 		type RuntimeEvent: From<Event<Self>> + IsType<<Self as frame_system::Config>::RuntimeEvent>;
+		type WeightInfo: crate::WeightInfo;
 	}
 
 	/// The ML-DSA-65 public key bound to an account.
@@ -102,7 +108,7 @@ pub mod pallet {
 		/// `proof` is an ML-DSA-65 signature over [`Pallet::bind_message`], proving the caller
 		/// holds the matching secret key.
 		#[pallet::call_index(0)]
-		#[pallet::weight(Weight::from_parts(2_000_000_000, 0).saturating_add(T::DbWeight::get().reads_writes(2, 1)))]
+		#[pallet::weight(<T as Config>::WeightInfo::bind_pq_key())]
 		pub fn bind_pq_key(origin: OriginFor<T>, public: PqPublicKey, proof: PqSignature) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 			ensure!(!PqKeyOf::<T>::contains_key(&who), Error::<T>::AlreadyBound);
@@ -116,7 +122,7 @@ pub mod pallet {
 		/// ML-DSA key (bound accounts can't sign any other way); `proof` proves possession of
 		/// the new one, as in [`Pallet::bind_pq_key`].
 		#[pallet::call_index(1)]
-		#[pallet::weight(Weight::from_parts(2_000_000_000, 0).saturating_add(T::DbWeight::get().reads_writes(2, 1)))]
+		#[pallet::weight(<T as Config>::WeightInfo::rotate_pq_key())]
 		pub fn rotate_pq_key(origin: OriginFor<T>, public: PqPublicKey, proof: PqSignature) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 			ensure!(PqKeyOf::<T>::contains_key(&who), Error::<T>::NotBound);
@@ -130,7 +136,7 @@ pub mod pallet {
 		/// owner who lost their PQ key, or an unbound account after the classical freeze. The
 		/// new key's holder must still sign `proof`, so root can't set a key nobody holds.
 		#[pallet::call_index(2)]
-		#[pallet::weight(Weight::from_parts(2_000_000_000, 0).saturating_add(T::DbWeight::get().reads_writes(2, 1)))]
+		#[pallet::weight(<T as Config>::WeightInfo::force_set_pq_key())]
 		pub fn force_set_pq_key(
 			origin: OriginFor<T>,
 			who: T::AccountId,
@@ -146,7 +152,7 @@ pub mod pallet {
 
 		/// Root switch for the classical-signature freeze (see [`ClassicalFrozen`]).
 		#[pallet::call_index(3)]
-		#[pallet::weight(T::DbWeight::get().writes(1))]
+		#[pallet::weight(<T as Config>::WeightInfo::set_classical_frozen())]
 		pub fn set_classical_frozen(origin: OriginFor<T>, frozen: bool) -> DispatchResult {
 			ensure_root(origin)?;
 			ClassicalFrozen::<T>::put(frozen);

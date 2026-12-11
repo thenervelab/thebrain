@@ -9,6 +9,9 @@ hippius-pq [--url http://127.0.0.1:9944] <command>
   transfer    --suri //Bob --to X --amount N      sr25519 transfer
   pq-transfer --account X --pq-seed S --to Y --amount N   ML-DSA-65 transfer
   status      --account X                         balance, nonce, bound or not
+  rotate      --account X --pq-seed OLD --new-pq-seed NEW         replace the ML-DSA key
+  pq-add-proxy   --account X --pq-seed S --delegate Y             add an Any proxy (ML-DSA signed)
+  proxy-transfer --suri //Dave --real X --to Y --amount N         transfer via proxy.proxy (sr25519)
 ```
 
 Signing rules:
@@ -34,8 +37,10 @@ tools/pq-cli/e2e.sh
 5. Bob sends with ML-DSA-65.
 6. Bob's sr25519 key is then rejected.
 7. A different ML-DSA key is rejected.
-8. Unbound accounts are unaffected.
+8. A classical proxy can't act for bound Bob. The CLI checks that funds didn't move: the call is included and fails on dispatch with `proxy.DelegateNotPostQuantum`.
+9. Bob rotates his ML-DSA key, and only the new one works.
+10. Unbound accounts are unaffected.
 
 `pjs-check.mjs` (needs `npm install @polkadot/api`) decodes recent blocks, including PQ-signed ones, with stock polkadot.js and sends a normal sr25519 transfer as a wallet would.
 
-Result 2026-12-11 (`--chain development`, polkadot.js 17.0.2): e2e 8/8 passed. polkadot.js decoded all blocks, including the 3,396-byte ML-DSA transfer, from metadata alone, and its own transfer was included.
+Result 2026-12-11 (`--chain development`, polkadot.js 17.0.2): e2e 8/8 passed. After adding the delegate rule and rotation: 13/13. polkadot.js decoded all blocks, including the 3,396-byte ML-DSA transfer, from metadata alone, and its own transfer was included.

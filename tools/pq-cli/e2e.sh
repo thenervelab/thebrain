@@ -39,6 +39,16 @@ expect 1 q transfer --suri $BOB --to //Charlie --amount 1
 step "A different ML-DSA key fails for Bob"
 expect 1 q pq-transfer --account $BOB --pq-seed someone-else --to //Charlie --amount 1
 
+step "Bob adds Dave (classical) as a proxy; Dave can't act for bound Bob"
+expect 0 q transfer --suri //Alice --to //Dave --amount 10
+expect 0 q pq-add-proxy --account $BOB --pq-seed $PQ_SEED --delegate //Dave
+expect 1 q proxy-transfer --suri //Dave --real $BOB --to //Charlie --amount 1
+
+step "Bob rotates his ML-DSA key; only the new one works"
+expect 0 q rotate --account $BOB --pq-seed $PQ_SEED --new-pq-seed bob-rotated-seed
+expect 1 q pq-transfer --account $BOB --pq-seed $PQ_SEED --to //Charlie --amount 1
+expect 0 q pq-transfer --account $BOB --pq-seed bob-rotated-seed --to //Charlie --amount 1
+
 step "Unbound accounts keep working classically"
 expect 0 q transfer --suri //Alice --to //Charlie --amount 1
 
