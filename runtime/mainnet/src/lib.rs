@@ -28,6 +28,7 @@ pub mod migrations;
 pub mod precompiles;
 pub mod signed_extensions;
 pub mod pq_signature;
+pub mod pq_extrinsic;
 #[cfg(test)]
 mod pq_spike_tests;
 #[cfg(test)]
@@ -2489,12 +2490,7 @@ pub type SignedExtra = (
 	frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
 );
 /// Unchecked extrinsic type as expected by this runtime.
-pub type UncheckedExtrinsic = fp_self_contained::UncheckedExtrinsic<
-	Address,
-	RuntimeCall,
-	pq_signature::ExtrinsicSignature,
-	SignedExtra,
->;
+pub type UncheckedExtrinsic = pq_extrinsic::UncheckedExtrinsic;
 /// Extrinsic type that has already been checked.
 pub type CheckedExtrinsic =
 	fp_self_contained::CheckedExtrinsic<AccountId, RuntimeCall, SignedExtra, H160>;
@@ -3360,7 +3356,7 @@ impl_runtime_apis! {
 		fn extrinsic_filter(
 			xts: Vec<<Block as BlockT>::Extrinsic>,
 		) -> Vec<EthereumTransaction> {
-			xts.into_iter().filter_map(|xt| match xt.0.function {
+			xts.into_iter().filter_map(|xt| match xt.0.0.function {
 				RuntimeCall::Ethereum(transact { transaction }) => Some(transaction),
 				_ => None
 			}).collect::<Vec<EthereumTransaction>>()
@@ -3575,7 +3571,7 @@ impl_runtime_apis! {
 				// Apply the a subset of extrinsics: all the substrate-specific or ethereum
 				// transactions that preceded the requested transaction.
 				for ext in extrinsics.into_iter() {
-					let _ = match &ext.0.function {
+					let _ = match &ext.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => {
 							if transaction == traced_transaction {
 								EvmTracer::new().trace(|| Executive::apply_extrinsic(ext));
@@ -3616,7 +3612,7 @@ impl_runtime_apis! {
 
 				// Apply all extrinsics. Ethereum extrinsics are traced.
 				for ext in extrinsics.into_iter() {
-					match &ext.0.function {
+					match &ext.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => {
 							if known_transactions.contains(&transaction.hash()) {
 								// Each known extrinsic is a new call stack.
@@ -4082,14 +4078,14 @@ impl_runtime_apis! {
 			rpc_primitives_txpool::TxPoolResponse {
 				ready: xts_ready
 					.into_iter()
-					.filter_map(|xt| match xt.0.function {
+					.filter_map(|xt| match xt.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => Some(transaction),
 						_ => None,
 					})
 					.collect(),
 				future: xts_future
 					.into_iter()
-					.filter_map(|xt| match xt.0.function {
+					.filter_map(|xt| match xt.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => Some(transaction),
 						_ => None,
 					})

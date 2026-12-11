@@ -277,6 +277,7 @@ try-runtime = [
     "pallet-tx-pause/try-runtime",
     "pallet-utility/try-runtime",
     "pallet-utils/try-runtime",
+    "pallet-pq-keys/try-runtime",
     "pallet-vesting/try-runtime",
     "sp-runtime/try-runtime",
 ]

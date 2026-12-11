@@ -53,25 +53,37 @@ fn transfer() -> RuntimeCall {
 	})
 }
 
-/// Signs `call` the same way a wallet would: over `SignedPayload`, which hashes payloads
-/// longer than 256 bytes.
-fn signed_xt(
-	who: &AccountId,
-	call: RuntimeCall,
-	nonce: Index,
-	sign: impl Fn(&[u8]) -> ExtrinsicSignature,
-) -> UncheckedExtrinsic {
-	let payload = SignedPayload::new(call.clone(), extra(nonce)).unwrap();
-	let sig = payload.using_encoded(|p| sign(p));
-	UncheckedExtrinsic::new_signed(call, MultiAddress::Id(who.clone()), sig, extra(nonce))
+/// How a test signs a transaction.
+#[derive(Clone, Copy)]
+enum By<'a> {
+	/// ML-DSA-65 over the full payload (the rule).
+	Pq(&'a PqKey),
+	/// ML-DSA-65 under another context string.
+	PqCtx(&'a PqKey, &'static [u8]),
+	/// ML-DSA-65 over the classical (hashed above 256 bytes) payload: must fail for big payloads.
+	PqHashed(&'a PqKey),
+	/// sr25519, as wallets do today.
+	Sr(&'a sr25519::Pair),
 }
 
-fn pq_sign(key: &PqKey) -> impl Fn(&[u8]) -> ExtrinsicSignature + '_ {
-	|p| ExtrinsicSignature::MlDsa65(key.sign(p, pallet_pq_keys::TX_CONTEXT).try_into().unwrap())
+fn sig_for(call: &RuntimeCall, extra: &SignedExtra, by: By) -> ExtrinsicSignature {
+	let full = || UncheckedExtrinsic::pq_signing_payload(call, extra).unwrap();
+	let classical = SignedPayload::new(call.clone(), extra.clone()).unwrap();
+	let pq = |k: &PqKey, msg: &[u8], ctx: &[u8]| {
+		ExtrinsicSignature::MlDsa65(k.sign(msg, ctx).try_into().unwrap())
+	};
+	match by {
+		By::Pq(k) => pq(k, &full(), pallet_pq_keys::TX_CONTEXT),
+		By::PqCtx(k, ctx) => pq(k, &full(), ctx),
+		By::PqHashed(k) => classical.using_encoded(|p| pq(k, p, pallet_pq_keys::TX_CONTEXT)),
+		By::Sr(pair) => classical.using_encoded(|p| ExtrinsicSignature::Sr25519(pair.sign(p))),
+	}
 }
 
-fn sr_sign(pair: &sr25519::Pair) -> impl Fn(&[u8]) -> ExtrinsicSignature + '_ {
-	|p| ExtrinsicSignature::Sr25519(pair.sign(p))
+fn signed_xt(who: &AccountId, call: RuntimeCall, nonce: Index, by: By) -> UncheckedExtrinsic {
+	let extra = extra(nonce);
+	let sig = sig_for(&call, &extra, by);
+	UncheckedExtrinsic::new_signed(call, MultiAddress::Id(who.clone()), sig, extra)
 }
 
 fn signer_of(xt: UncheckedExtrinsic) -> Option<AccountId> {
@@ -102,9 +114,9 @@ fn unbound_account_signs_classically_and_cannot_use_pq() {
 	ext().execute_with(|| {
 		let (pair, who) = alice();
 		let key = PqKey::new(2);
-		assert_eq!(signer_of(signed_xt(&who, transfer(), 0, sr_sign(&pair))), Some(who.clone()));
+		assert_eq!(signer_of(signed_xt(&who, transfer(), 0, By::Sr(&pair))), Some(who.clone()));
 		// No bound key yet, so an ML-DSA signature has nothing to verify against.
-		assert_eq!(signer_of(signed_xt(&who, transfer(), 0, pq_sign(&key))), None);
+		assert_eq!(signer_of(signed_xt(&who, transfer(), 0, By::Pq(&key))), None);
 	});
 }
 
@@ -115,10 +127,10 @@ fn bound_account_signs_with_pq_and_classical_is_rejected() {
 		let key = PqKey::new(2);
 		bind(&who, &key);
 
-		assert_eq!(signer_of(signed_xt(&who, transfer(), 0, pq_sign(&key))), Some(who.clone()));
-		assert_eq!(signer_of(signed_xt(&who, transfer(), 0, sr_sign(&pair))), None);
+		assert_eq!(signer_of(signed_xt(&who, transfer(), 0, By::Pq(&key))), Some(who.clone()));
+		assert_eq!(signer_of(signed_xt(&who, transfer(), 0, By::Sr(&pair))), None);
 		// A different ML-DSA key fails.
-		assert_eq!(signer_of(signed_xt(&who, transfer(), 0, pq_sign(&PqKey::new(3)))), None);
+		assert_eq!(signer_of(signed_xt(&who, transfer(), 0, By::Pq(&PqKey::new(3)))), None);
 	});
 }
 
@@ -128,27 +140,35 @@ fn pq_signature_covers_call_and_extensions() {
 		let (_, who) = alice();
 		let key = PqKey::new(2);
 		bind(&who, &key);
+		let addr = || MultiAddress::Id(who.clone());
 
 		// Signed for nonce 0, submitted claiming nonce 1.
-		let payload = SignedPayload::new(transfer(), extra(0)).unwrap();
-		let sig = payload.using_encoded(|p| pq_sign(&key)(p));
-		let xt = UncheckedExtrinsic::new_signed(transfer(), MultiAddress::Id(who.clone()), sig, extra(1));
-		assert_eq!(signer_of(xt), None);
+		let sig = sig_for(&transfer(), &extra(0), By::Pq(&key));
+		assert_eq!(signer_of(UncheckedExtrinsic::new_signed(transfer(), addr(), sig, extra(1))), None);
 
 		// Signed for one call, submitted with another.
 		let other = RuntimeCall::System(frame_system::Call::remark { remark: vec![1] });
-		let payload = SignedPayload::new(transfer(), extra(0)).unwrap();
-		let sig = payload.using_encoded(|p| pq_sign(&key)(p));
-		let xt = UncheckedExtrinsic::new_signed(other, MultiAddress::Id(who.clone()), sig, extra(0));
-		assert_eq!(signer_of(xt), None);
+		let sig = sig_for(&transfer(), &extra(0), By::Pq(&key));
+		assert_eq!(signer_of(UncheckedExtrinsic::new_signed(other, addr(), sig, extra(0))), None);
 
 		// Signatures under the bind context don't work as transaction signatures.
-		let payload = SignedPayload::new(transfer(), extra(0)).unwrap();
-		let sig = payload.using_encoded(|p| {
-			ExtrinsicSignature::MlDsa65(key.sign(p, pallet_pq_keys::BIND_CONTEXT).try_into().unwrap())
-		});
-		let xt = UncheckedExtrinsic::new_signed(transfer(), MultiAddress::Id(who.clone()), sig, extra(0));
+		let xt = signed_xt(&who, transfer(), 0, By::PqCtx(&key, pallet_pq_keys::BIND_CONTEXT));
 		assert_eq!(signer_of(xt), None);
+	});
+}
+
+#[test]
+fn pq_signs_the_full_payload_not_its_hash() {
+	ext().execute_with(|| {
+		let (_, who) = alice();
+		let key = PqKey::new(2);
+		bind(&who, &key);
+		// Over 256 bytes, so classical signing would hash it.
+		let big = || RuntimeCall::System(frame_system::Call::remark { remark: vec![5; 400] });
+		assert!(UncheckedExtrinsic::pq_signing_payload(&big(), &extra(0)).unwrap().len() > 256);
+
+		assert_eq!(signer_of(signed_xt(&who, big(), 0, By::Pq(&key))), Some(who.clone()));
+		assert_eq!(signer_of(signed_xt(&who, big(), 0, By::PqHashed(&key))), None);
 	});
 }
 
@@ -184,7 +204,7 @@ fn pq_transfer_applies_end_to_end() {
 		assert_ok!(Balances::force_set_balance(RuntimeOrigin::root(), MultiAddress::Id(who.clone()), 100 * UNIT));
 		bind(&who, &key);
 
-		let xt = signed_xt(&who, transfer(), 0, pq_sign(&key));
+		let xt = signed_xt(&who, transfer(), 0, By::Pq(&key));
 		let len = xt.encode().len();
 		println!("PQ-signed transfer: {len} bytes");
 		assert!(len < 3_500, "{len}");
@@ -206,4 +226,32 @@ fn classical_encoding_is_unchanged() {
 		sp_runtime::MultiSignature::Sr25519(sig).encode()
 	);
 	let _ = <frame_system::ChainContext<Runtime> as Lookup>::lookup;
+}
+
+#[test]
+fn pq_verification_is_counted_in_block_weight() {
+	ext().execute_with(|| {
+		let (_, who) = alice();
+		let bob = AccountId::from(sr25519::Pair::from_seed(&[2; 32]).public());
+		let key = PqKey::new(2);
+		for a in [&who, &bob] {
+			assert_ok!(Balances::force_set_balance(RuntimeOrigin::root(), MultiAddress::Id(a.clone()), 100 * UNIT));
+		}
+		let bob_pair = sr25519::Pair::from_seed(&[2; 32]);
+
+		// Classical transfer from an unbound account: no extra weight.
+		let before = System::block_weight().total();
+		let xt = signed_xt(&bob, transfer(), 0, By::Sr(&bob_pair));
+		assert_ok!(Executive::apply_extrinsic(xt).unwrap());
+		let classical = System::block_weight().total() - before;
+
+		bind(&who, &key);
+		let xt = signed_xt(&who, transfer(), 0, By::Pq(&key));
+		let len = xt.encode().len();
+		let before = System::block_weight().total();
+		assert_ok!(Executive::apply_extrinsic(xt).unwrap());
+		let pq = System::block_weight().total() - before;
+
+		assert_eq!(pq.ref_time() - classical.ref_time(), pallet_pq_keys::pq_verify_weight::<Runtime>(len).ref_time());
+	});
 }

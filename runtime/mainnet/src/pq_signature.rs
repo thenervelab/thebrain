@@ -11,9 +11,7 @@
 //! Only the extrinsic signature changes. `SigningTypes::Signature` (offchain-worker signing) stays
 //! `MultiSignature`, so pallets that use `AppCrypto<MultiSigner, MultiSignature>` are untouched.
 //!
-//! The message is what `generic::UncheckedExtrinsic` passes to `Verify`: the SCALE-encoded
-//! `(call, extra, additional_signed)`, or its blake2_256 hash when longer than 256 bytes, the
-//! same rule as classical signatures. Signing the full payload is a Phase 1 decision.
+//! ML-DSA signs the full payload, so it is verified in `pq_extrinsic`, not here.
 
 use crate::{AccountId, Runtime};
 use parity_scale_codec::{Decode, Encode};
@@ -60,14 +58,14 @@ impl ExtrinsicSignature {
 impl Verify for ExtrinsicSignature {
 	type Signer = MultiSigner;
 
-	fn verify<L: Lazy<[u8]>>(&self, mut msg: L, signer: &AccountId) -> bool {
+	fn verify<L: Lazy<[u8]>>(&self, msg: L, signer: &AccountId) -> bool {
 		let bound = pallet_pq_keys::Pallet::<Runtime>::is_bound(signer);
 		match (self, self.classical()) {
 			// A bound account is post-quantum only.
 			(_, Some(_)) if bound => false,
 			(_, Some(sig)) => sig.verify(msg, signer),
-			(Self::MlDsa65(sig), None) =>
-				pallet_pq_keys::Pallet::<Runtime>::verify_tx(signer, sig, msg.get()),
+			// ML-DSA signs the full payload, which `Verify` never sees (payloads over 256 bytes
+			// arrive hashed). `pq_extrinsic::UncheckedExtrinsic::check` verifies it instead.
 			_ => false,
 		}
 	}

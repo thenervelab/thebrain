@@ -23,6 +23,22 @@ pub const BIND_CONTEXT: &[u8] = b"hippius/pq/bind/v1";
 pub type PqPublicKey = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ PK_LEN as u32 }>>;
 pub type PqSignature = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ SIG_LEN as u32 }>>;
 
+/// Measured ML-DSA-65 (`fips204` 0.5.0) verification cost in the node's Wasm engine (wasmtime
+/// 8.0.1, cranelift speed, no SIMD): 80.1 µs + 1.36 ns per signed byte (spikes/pq-wasm-bench in
+/// #93, Apple M-series, 2026-12-11). TODO before Phase 1 ships: re-measure on validator hardware.
+pub const VERIFY_BASE_PS: u64 = 80_100_000;
+pub const VERIFY_PER_BYTE_PS: u64 = 1_360;
+
+/// Weight of verifying a PQ transaction signature over `len` bytes, plus reading the bound key.
+pub fn pq_verify_weight<T: frame_system::Config>(len: usize) -> frame_support::weights::Weight {
+	use frame_support::traits::Get;
+	frame_support::weights::Weight::from_parts(
+		VERIFY_BASE_PS.saturating_add(VERIFY_PER_BYTE_PS.saturating_mul(len as u64)),
+		PK_LEN as u64 + 64,
+	)
+	.saturating_add(T::DbWeight::get().reads(1))
+}
+
 /// Verifies an ML-DSA-65 signature. Wrong-length keys or signatures fail.
 pub fn verify_ml_dsa_65(public: &[u8], sig: &[u8], msg: &[u8], ctx: &[u8]) -> bool {
 	let (Ok(pk), Ok(sig)) = (<[u8; PK_LEN]>::try_from(public), <[u8; SIG_LEN]>::try_from(sig)) else {
