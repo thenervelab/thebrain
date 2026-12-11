@@ -27,8 +27,14 @@ pub mod impls;
 pub mod migrations;
 pub mod precompiles;
 pub mod signed_extensions;
+pub mod pq_signature;
+pub mod pq_extrinsic;
+#[cfg(test)]
+mod pq_spike_tests;
 #[cfg(test)]
 mod fee_tests;
+#[cfg(test)]
+mod account_profile_tests;
 pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;
@@ -1707,7 +1713,7 @@ where
 		let signature = raw_payload.using_encoded(|payload| C::sign(payload, public))?;
 		let address = Indices::unlookup(account);
 		let (call, extra, _) = raw_payload.deconstruct();
-		Some((call, (address, signature, extra)))
+		Some((call, (address, signature.into(), extra)))
 	}
 }
 
@@ -2355,9 +2361,15 @@ impl pallet_proxy::Config for Runtime {
 	type AnnouncementDepositBase = AnnouncementDepositBase;
 	type AnnouncementDepositFactor = AnnouncementDepositFactor;
 	type ExistentialDeposit = ExistentialDeposit;
+	type DelegateCheck = pq_signature::PqDelegateRule;
 }
 
 // Create the runtime by composing the FRAME pallets that were previously configured.
+impl pallet_pq_keys::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type WeightInfo = pallet_pq_keys::weights::SubstrateWeight<Runtime>;
+}
+
 construct_runtime!(
 	pub enum Runtime {
 		System: frame_system = 1,
@@ -2428,6 +2440,7 @@ construct_runtime!(
 		PalletCalendar: pallet_calendar = 78,
 		ComputeScoring: pallet_compute_scoring = 79,
 		Hippocampus: pallet_hippocampus = 80,
+		PqKeys: pallet_pq_keys = 81,
 	}
 );
 
@@ -2460,6 +2473,7 @@ type Migrations = (
 	migrations::ActivateMinerPaymentBank<Runtime>,
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
 	migrations::SeedArionAdminAccounts<Runtime>,
+	pallet_account_profile::migrations::InitUsedChallengeCount<Runtime>,
 );
 
 /// Block type as expected by this runtime.
@@ -2481,8 +2495,7 @@ pub type SignedExtra = (
 	frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
 );
 /// Unchecked extrinsic type as expected by this runtime.
-pub type UncheckedExtrinsic =
-	fp_self_contained::UncheckedExtrinsic<Address, RuntimeCall, Signature, SignedExtra>;
+pub type UncheckedExtrinsic = pq_extrinsic::UncheckedExtrinsic;
 /// Extrinsic type that has already been checked.
 pub type CheckedExtrinsic =
 	fp_self_contained::CheckedExtrinsic<AccountId, RuntimeCall, SignedExtra, H160>;
@@ -3053,6 +3066,7 @@ mod benches {
 		[pallet_marketplace, Marketplace]
 		[pallet_arion, Arion]
 		[pallet_hippocampus, Hippocampus]
+		[pallet_pq_keys, PqKeys]
 	);
 }
 
@@ -3348,7 +3362,7 @@ impl_runtime_apis! {
 		fn extrinsic_filter(
 			xts: Vec<<Block as BlockT>::Extrinsic>,
 		) -> Vec<EthereumTransaction> {
-			xts.into_iter().filter_map(|xt| match xt.0.function {
+			xts.into_iter().filter_map(|xt| match xt.0.0.function {
 				RuntimeCall::Ethereum(transact { transaction }) => Some(transaction),
 				_ => None
 			}).collect::<Vec<EthereumTransaction>>()
@@ -3563,7 +3577,7 @@ impl_runtime_apis! {
 				// Apply the a subset of extrinsics: all the substrate-specific or ethereum
 				// transactions that preceded the requested transaction.
 				for ext in extrinsics.into_iter() {
-					let _ = match &ext.0.function {
+					let _ = match &ext.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => {
 							if transaction == traced_transaction {
 								EvmTracer::new().trace(|| Executive::apply_extrinsic(ext));
@@ -3604,7 +3618,7 @@ impl_runtime_apis! {
 
 				// Apply all extrinsics. Ethereum extrinsics are traced.
 				for ext in extrinsics.into_iter() {
-					match &ext.0.function {
+					match &ext.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => {
 							if known_transactions.contains(&transaction.hash()) {
 								// Each known extrinsic is a new call stack.
@@ -4070,14 +4084,14 @@ impl_runtime_apis! {
 			rpc_primitives_txpool::TxPoolResponse {
 				ready: xts_ready
 					.into_iter()
-					.filter_map(|xt| match xt.0.function {
+					.filter_map(|xt| match xt.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => Some(transaction),
 						_ => None,
 					})
 					.collect(),
 				future: xts_future
 					.into_iter()
-					.filter_map(|xt| match xt.0.function {
+					.filter_map(|xt| match xt.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => Some(transaction),
 						_ => None,
 					})

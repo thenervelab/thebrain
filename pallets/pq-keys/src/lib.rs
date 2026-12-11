@@ -1,0 +1,192 @@
+//! SPIKE (Phase 0, not for production): bind an ML-DSA-65 public key to an existing account.
+//!
+//! "Bind in place": the account keeps its address, balances, stake and registrations. Binding
+//! stores the account's ML-DSA-65 public key once, so a post-quantum transaction carries only the
+//! 3,309-byte signature. Once an account is bound, the runtime's extrinsic signature type rejects
+//! classical (ed25519/sr25519/ecdsa) signatures for it.
+//!
+//! Not production-ready: unbenchmarked weights, no key rotation or recovery, no freeze switch,
+//! no proxy/multisig delegate filter, no hybrid signature.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+
+pub use pallet::*;
+
+use fips204::ml_dsa_65::{PublicKey, PK_LEN, SIG_LEN};
+use fips204::traits::{SerDes, Verifier};
+
+/// ML-DSA context string for transaction signatures (FIPS 204 "pure" mode, no pre-hash).
+pub const TX_CONTEXT: &[u8] = b"hippius/pq/tx/v1";
+/// ML-DSA context string for the proof of possession submitted with `bind_pq_key`.
+pub const BIND_CONTEXT: &[u8] = b"hippius/pq/bind/v1";
+
+pub type PqPublicKey = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ PK_LEN as u32 }>>;
+pub type PqSignature = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ SIG_LEN as u32 }>>;
+
+/// Measured ML-DSA-65 (`fips204` 0.5.0) verification cost in the node's Wasm engine (wasmtime
+/// 8.0.1, cranelift speed, no SIMD), from spikes/pq-wasm-bench in #93 (2026-12-11):
+/// - testnet validator (x86_64): 511.6 µs + 10.49 ns per signed byte  <- used here
+/// - Apple M-series laptop:       80.1 µs +  1.36 ns per signed byte
+/// Weight must cover the slowest validator, so this uses the testnet figures.
+pub const VERIFY_BASE_PS: u64 = 511_600_000;
+pub const VERIFY_PER_BYTE_PS: u64 = 10_490;
+
+/// Weight of verifying a PQ transaction signature over `len` bytes, plus reading the bound key.
+pub fn pq_verify_weight<T: frame_system::Config>(len: usize) -> frame_support::weights::Weight {
+	use frame_support::traits::Get;
+	frame_support::weights::Weight::from_parts(
+		VERIFY_BASE_PS.saturating_add(VERIFY_PER_BYTE_PS.saturating_mul(len as u64)),
+		PK_LEN as u64 + 64,
+	)
+	.saturating_add(T::DbWeight::get().reads(1))
+}
+
+/// Verifies an ML-DSA-65 signature. Wrong-length keys or signatures fail.
+pub fn verify_ml_dsa_65(public: &[u8], sig: &[u8], msg: &[u8], ctx: &[u8]) -> bool {
+	let (Ok(pk), Ok(sig)) = (<[u8; PK_LEN]>::try_from(public), <[u8; SIG_LEN]>::try_from(sig)) else {
+		return false;
+	};
+	PublicKey::try_from_bytes(pk).map_or(false, |pk| pk.verify(msg, &sig, ctx))
+}
+
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
+pub mod weights;
+pub use weights::WeightInfo;
+
+#[frame_support::pallet]
+pub mod pallet {
+	use super::*;
+	use codec::Encode;
+	use frame_support::pallet_prelude::*;
+	use frame_system::pallet_prelude::*;
+	use sp_runtime::traits::Zero;
+
+	#[pallet::pallet]
+	pub struct Pallet<T>(_);
+
+	#[pallet::config]
+	pub trait Config: frame_system::Config {
+		type RuntimeEvent: From<Event<Self>> + IsType<<Self as frame_system::Config>::RuntimeEvent>;
+		type WeightInfo: crate::WeightInfo;
+	}
+
+	/// The ML-DSA-65 public key bound to an account.
+	#[pallet::storage]
+	pub type PqKeyOf<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, PqPublicKey>;
+
+	/// When true, classical (ed25519/sr25519/ecdsa) transaction signatures are rejected for every
+	/// account, bound or not. Root-only and reversible. Unbound accounts can then only be
+	/// recovered by root ([`Pallet::force_set_pq_key`]).
+	#[pallet::storage]
+	pub type ClassicalFrozen<T: Config> = StorageValue<_, bool, ValueQuery>;
+
+	#[pallet::event]
+	#[pallet::generate_deposit(pub(super) fn deposit_event)]
+	pub enum Event<T: Config> {
+		/// An ML-DSA-65 key was bound to `who`. Classical signatures for `who` now fail.
+		PqKeyBound { who: T::AccountId },
+		/// `who` replaced its ML-DSA-65 key.
+		PqKeyRotated { who: T::AccountId },
+		/// Root set `who`'s ML-DSA-65 key (recovery).
+		PqKeyForceSet { who: T::AccountId },
+		/// Root switched the classical-signature freeze on or off.
+		ClassicalFrozenSet { frozen: bool },
+	}
+
+	#[pallet::error]
+	pub enum Error<T> {
+		AlreadyBound,
+		InvalidProof,
+		/// The account has no ML-DSA-65 key to rotate.
+		NotBound,
+	}
+
+	#[pallet::call]
+	impl<T: Config> Pallet<T> {
+		/// Binds `public` to the caller. Signed by the caller's current (classical) key, and
+		/// `proof` is an ML-DSA-65 signature over [`Pallet::bind_message`], proving the caller
+		/// holds the matching secret key.
+		#[pallet::call_index(0)]
+		#[pallet::weight(<T as Config>::WeightInfo::bind_pq_key())]
+		pub fn bind_pq_key(origin: OriginFor<T>, public: PqPublicKey, proof: PqSignature) -> DispatchResult {
+			let who = ensure_signed(origin)?;
+			ensure!(!PqKeyOf::<T>::contains_key(&who), Error::<T>::AlreadyBound);
+			Self::ensure_proof(&who, &public, &proof)?;
+			PqKeyOf::<T>::insert(&who, public);
+			Self::deposit_event(Event::PqKeyBound { who });
+			Ok(())
+		}
+
+		/// Replaces the caller's ML-DSA-65 key. The call itself is signed with the current
+		/// ML-DSA key (bound accounts can't sign any other way); `proof` proves possession of
+		/// the new one, as in [`Pallet::bind_pq_key`].
+		#[pallet::call_index(1)]
+		#[pallet::weight(<T as Config>::WeightInfo::rotate_pq_key())]
+		pub fn rotate_pq_key(origin: OriginFor<T>, public: PqPublicKey, proof: PqSignature) -> DispatchResult {
+			let who = ensure_signed(origin)?;
+			ensure!(PqKeyOf::<T>::contains_key(&who), Error::<T>::NotBound);
+			Self::ensure_proof(&who, &public, &proof)?;
+			PqKeyOf::<T>::insert(&who, public);
+			Self::deposit_event(Event::PqKeyRotated { who });
+			Ok(())
+		}
+
+		/// Root recovery: sets `who`'s ML-DSA-65 key, whether or not one is bound. For an
+		/// owner who lost their PQ key, or an unbound account after the classical freeze. The
+		/// new key's holder must still sign `proof`, so root can't set a key nobody holds.
+		#[pallet::call_index(2)]
+		#[pallet::weight(<T as Config>::WeightInfo::force_set_pq_key())]
+		pub fn force_set_pq_key(
+			origin: OriginFor<T>,
+			who: T::AccountId,
+			public: PqPublicKey,
+			proof: PqSignature,
+		) -> DispatchResult {
+			ensure_root(origin)?;
+			Self::ensure_proof(&who, &public, &proof)?;
+			PqKeyOf::<T>::insert(&who, public);
+			Self::deposit_event(Event::PqKeyForceSet { who });
+			Ok(())
+		}
+
+		/// Root switch for the classical-signature freeze (see [`ClassicalFrozen`]).
+		#[pallet::call_index(3)]
+		#[pallet::weight(<T as Config>::WeightInfo::set_classical_frozen())]
+		pub fn set_classical_frozen(origin: OriginFor<T>, frozen: bool) -> DispatchResult {
+			ensure_root(origin)?;
+			ClassicalFrozen::<T>::put(frozen);
+			Self::deposit_event(Event::ClassicalFrozenSet { frozen });
+			Ok(())
+		}
+	}
+
+	impl<T: Config> Pallet<T> {
+		/// What the proof of possession signs: genesis hash (no cross-chain replay) and account.
+		pub fn bind_message(who: &T::AccountId) -> sp_std::vec::Vec<u8> {
+			(frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero()), who).encode()
+		}
+
+		pub fn is_bound(who: &T::AccountId) -> bool {
+			PqKeyOf::<T>::contains_key(who)
+		}
+
+		/// Whether `who` may sign a transaction with a classical key: unbound, and no freeze.
+		pub fn classical_allowed(who: &T::AccountId) -> bool {
+			!ClassicalFrozen::<T>::get() && !Self::is_bound(who)
+		}
+
+		fn ensure_proof(who: &T::AccountId, public: &PqPublicKey, proof: &PqSignature) -> DispatchResult {
+			ensure!(
+				verify_ml_dsa_65(public, proof, &Self::bind_message(who), BIND_CONTEXT),
+				Error::<T>::InvalidProof
+			);
+			Ok(())
+		}
+
+		/// Verifies a transaction signature against `who`'s bound key. False if `who` is unbound.
+		pub fn verify_tx(who: &T::AccountId, sig: &[u8], msg: &[u8]) -> bool {
+			PqKeyOf::<T>::get(who).map_or(false, |pk| verify_ml_dsa_65(&pk, sig, msg, TX_CONTEXT))
+		}
+	}
+}

@@ -22,8 +22,8 @@ sp-io.workspace = true
 sp-runtime.workspace = true
 
 [dev-dependencies]
-pallet-balances = { workspace = true }
-pallet-utility = { workspace = true }
+pallet-balances = { workspace = true, features = ["std"] }
+pallet-utility = { workspace = true, features = ["std"] }
 sp-core = { workspace = true }
 
 [features]

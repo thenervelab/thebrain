@@ -55,9 +55,9 @@ impl<T: frame_system::Config + Send + Sync> CheckSender<T> {
 	}
 }
 
-impl<T: frame_system::Config + Send + Sync> SignedExtension for CheckSender<T>
+impl<T: frame_system::Config + pallet_pq_keys::Config + Send + Sync> SignedExtension for CheckSender<T>
 where
-	T::RuntimeCall: Dispatchable<Info = DispatchInfo>,
+	T::RuntimeCall: Dispatchable<Info = DispatchInfo, PostInfo = frame_support::dispatch::PostDispatchInfo>,
 {
 	type AccountId = T::AccountId;
 	type Call = T::RuntimeCall;
@@ -78,7 +78,23 @@ where
 		info: &DispatchInfoOf<Self::Call>,
 		len: usize,
 	) -> Result<Self::Pre, TransactionValidityError> {
-		self.validate(who, call, info, len).map(|_| ())
+		self.validate(who, call, info, len)?;
+		// SPIKE: a bound account can only sign with ML-DSA-65 (classical signatures fail), so a
+		// bound signer means this extrinsic paid for an ML-DSA verification over up to `len`
+		// bytes. Count it against the block like any other weight. The fee isn't raised: the
+		// length fee on a ~3.4 KB signature already dwarfs this weight's fee.
+		// (Not `CheckWeight::do_pre_dispatch`: that would add the base extrinsic weight twice.)
+		if pallet_pq_keys::Pallet::<T>::is_bound(who) {
+			use frame_support::traits::Get;
+			let verify = pallet_pq_keys::pq_verify_weight::<T>(len);
+			let used = frame_system::Pallet::<T>::block_weight().get(info.class).saturating_add(verify);
+			let limit = <T as frame_system::Config>::BlockWeights::get().get(info.class).max_total;
+			if limit.map_or(false, |max| used.any_gt(max)) {
+				return Err(InvalidTransaction::ExhaustsResources.into());
+			}
+			frame_system::Pallet::<T>::register_extra_weight_unchecked(verify, info.class);
+		}
+		Ok(())
 	}
 
 	fn validate(
