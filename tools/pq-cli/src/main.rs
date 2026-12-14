@@ -7,8 +7,9 @@
 //! - `status`      balance, nonce and whether the account is bound
 //!
 //! Transactions are built from the runtime's own types and submitted over JSON-RPC.
-//! PQ seeds: 32-byte hex, or any string (hashed with blake2_256). DEV ONLY: how wallets
-//! derive PQ keys from a mnemonic is a Phase 8 decision.
+//! PQ seeds: a secret URI (mnemonic, `0x` seed or `//Alice`, with paths and `///password`)
+//! derives the PQ key the way wallets do (`pq_seed_from_suri`, same as `tools/pq-js`). Any other
+//! string is hashed with blake2_256: a dev-only shortcut for tests.
 
 use clap::{Parser, Subcommand};
 use codec::{Decode, Encode};
@@ -20,7 +21,7 @@ use hippius_mainnet_runtime::{
 };
 use jsonrpsee::{core::client::ClientT, http_client::HttpClientBuilder, rpc_params};
 use sp_core::{
-	crypto::Ss58Codec,
+	crypto::{DeriveJunction, ExposeSecret, SecretUri, Ss58Codec},
 	hashing::{blake2_128, blake2_256, twox_128},
 	sr25519, Pair, H256,
 };
@@ -106,11 +107,15 @@ enum Cmd {
 struct PqKey(ml_dsa_65::PrivateKey, Vec<u8>);
 
 impl PqKey {
+	/// A secret URI (mnemonic, `0x` seed, `//Alice`, with `/soft`, `//hard`, `///password`)
+	/// gives the wallet derivation, [`pq_seed_from_suri`]. Any other string is hashed: a
+	/// dev-only shortcut for tests.
 	fn from_seed(seed: &str) -> Self {
-		let xi: [u8; 32] = hex::decode(seed.trim_start_matches("0x"))
-			.ok()
-			.and_then(|b| b.try_into().ok())
-			.unwrap_or_else(|| blake2_256(seed.as_bytes()));
+		let xi = if seed.starts_with("//") || seed.starts_with("0x") || seed.contains(' ') {
+			pq_seed_from_suri(seed).unwrap_or_else(|e| panic!("PQ seed: {e}"))
+		} else {
+			blake2_256(seed.as_bytes())
+		};
 		let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&xi);
 		Self(sk, pk.into_bytes().to_vec())
 	}
@@ -118,6 +123,33 @@ impl PqKey {
 		// Randomized (hedged) signing, as FIPS 204 recommends.
 		self.0.try_sign(msg, ctx).expect("ML-DSA signing").to_vec()
 	}
+}
+
+/// Wallet derivation of an ML-DSA-65 key-generation seed from the secret URI that controls the
+/// sr25519 account (must match `tools/pq-js`):
+/// blake2b-256("hippius/pq/keygen/v1" ‖ mini-secret ‖ for each junction: [hard ? 1 : 0] ‖ chain code).
+/// The mini-secret can't be recovered from an sr25519 public key, so the PQ key stays safe when
+/// the classical one doesn't.
+fn pq_seed_from_suri(suri: &str) -> Result<[u8; 32], String> {
+	let uri: SecretUri = suri.parse().map_err(|e| format!("bad secret URI: {e:?}"))?;
+	let phrase = uri.phrase.expose_secret();
+	let password = uri.password.as_ref().map(|p| p.expose_secret().as_str());
+	let mini: [u8; 32] = if let Some(h) = phrase.strip_prefix("0x") {
+		hex::decode(h).ok().and_then(|b| b.try_into().ok()).ok_or("hex seed must be 32 bytes")?
+	} else {
+		sr25519::Pair::from_phrase(phrase, password).map_err(|e| format!("bad mnemonic: {e:?}"))?.1
+	};
+	let mut data = b"hippius/pq/keygen/v1".to_vec();
+	data.extend_from_slice(&mini);
+	for j in &uri.junctions {
+		let (hard, cc) = match j {
+			DeriveJunction::Hard(cc) => (1u8, cc),
+			DeriveJunction::Soft(cc) => (0u8, cc),
+		};
+		data.push(hard);
+		data.extend_from_slice(cc);
+	}
+	Ok(blake2_256(&data))
 }
 
 fn account(s: &str) -> AccountId {
@@ -366,3 +398,27 @@ async fn main() {
 	std::process::exit(if ok { 0 } else { 1 });
 }
 
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Same vectors as `tools/pq-js/test/derive.test.js`.
+	#[test]
+	fn pq_seed_matches_js_vectors() {
+		let dev = sp_core::crypto::DEV_PHRASE;
+		for (suri, seed) in [
+			("//Alice".to_string(), "0b6bcd0ee31f24a8d7c5fa0712aac25eac203e4dfe58c4adf2b95ccb4e18f6e1"),
+			("//Alice///pw".to_string(), "76a9afb2516b6a3b7d35e565ec587184c053bc846c5c3331151c1e0d84aae829"),
+			(dev.to_string(), "500c30f3b6b025d99f03e16fa63f5bc3af8798c39f8822dd12717c08802178f3"),
+			(format!("{dev}//hippius//1"), "d363d76369a6335463a5efb7a0e049751e046f7d69436349ffdb560a4edfeb31"),
+		] {
+			assert_eq!(hex::encode(pq_seed_from_suri(&suri).unwrap()), seed, "{suri}");
+		}
+	}
+
+	#[test]
+	fn bad_mnemonic_is_an_error() {
+		assert!(pq_seed_from_suri("not a real mnemonic phrase at all").is_err());
+	}
+}

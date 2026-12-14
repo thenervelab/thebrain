@@ -1,0 +1,49 @@
+# @hippius/pq-signer (spike, Phase 8)
+
+Post-quantum (ML-DSA-65) keys and a polkadot.js signer for Hippius accounts. Not published.
+
+```js
+import { PqSigner, bindPqKeyTx, derivePqKey } from '@hippius/pq-signer';
+
+const pqKey = derivePqKey(suri); // same secret URI as the sr25519 account: no new backup
+
+// Once, signed with the account's classical key:
+await bindPqKeyTx(api, pair, pqKey).signAndSend(pair);
+
+// From then on, every transaction goes through the PQ signer:
+await api.tx.balances.transferKeepAlive(dest, amount).signAndSend(pair.address, { signer: new PqSigner(api, pair.address, pqKey) });
+```
+
+## Key derivation
+
+```
+seed = blake2b-256("hippius/pq/keygen/v1" ‖ mini-secret ‖ for each junction: [hard ? 1 : 0] ‖ chain code)
+(publicKey, secretKey) = ML-DSA-65.KeyGen(seed)          // FIPS 204, from the 32-byte seed
+```
+
+- The mini-secret is what the mnemonic (and its `///password`) turns into, the same 32 bytes sr25519 keys come from. A `0x` 32-byte seed is used as-is, and `//Alice` means the dev phrase.
+- An attacker who breaks sr25519 learns the expanded signing scalar, not the mini-secret behind it, so the PQ key stays safe.
+- Every derivation path (`//hippius//1`) gives a different PQ key.
+- `tools/pq-cli` uses the same derivation. Both have the same test vectors (`test/derive.test.js`, `tools/pq-cli/src/main.rs`).
+
+Accounts that exist only as a polkadot.js JSON keystore don't hold the mini-secret, so they can't use this derivation (open question).
+
+## What gets signed
+
+ML-DSA-65, with context `hippius/pq/tx/v1`, over the full SCALE `(call, extra, additional_signed)`. Unlike sr25519, it is never hashed when over 256 bytes. The signature is the runtime's `ExtrinsicSignature::MlDsa65`: `0x03`, compact length, then the 3,309 signature bytes. Bind and rotate proofs sign SCALE `(genesis_hash, account)` with context `hippius/pq/bind/v1`.
+
+## Tests
+
+```bash
+npm install
+npm test                 # derivation vectors, sign/verify
+npm run e2e              # against a local dev chain, see tools/pq-cli/README.md for the node command
+```
+
+`e2e.mjs` funds //Ferdie, binds its derived key and checks:
+- classical signatures are refused once bound;
+- PQ transfers, 2 KB payloads and `utility.batchAll` go through `PqSigner`;
+- a wrong key is refused;
+- rotation works.
+
+Browser extensions (polkadot.js extension, Talisman, SubWallet) can't sign ML-DSA themselves. Apps that hold the secret URI can use this signer; extension users need upstream support or a Hippius wallet.

@@ -1,0 +1,111 @@
+// SPIKE (Phase 8): post-quantum keys and a polkadot.js signer for Hippius accounts.
+//
+// - derivePqKey(suri)        ML-DSA-65 key from the same secret URI (mnemonic, //path, ///password)
+//                            that controls the sr25519 account, so users keep one backup.
+// - bindPqKey(api, pair, k)  bind that key to the account (signed with its sr25519 key, once).
+// - PqSigner                 a polkadot.js `Signer`: `tx.signAndSend(address, { signer })`.
+//
+// Must stay byte-for-byte in line with pallet-pq-keys and runtime/mainnet/src/pq_extrinsic.rs:
+// ML-DSA signs the full SCALE payload `(call, extra, additional_signed)` (never the >256-byte
+// hash polkadot.js uses for classical signatures), and the signature is the runtime's
+// `ExtrinsicSignature::MlDsa65(BoundedVec)`: 0x03, compact length, 3309 signature bytes.
+
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { compactAddLength, hexToU8a, isHex, stringToU8a, u8aConcat, u8aToHex } from '@polkadot/util';
+import {
+  blake2AsU8a,
+  decodeAddress,
+  keyExtractSuri,
+  mnemonicToMiniSecret,
+  mnemonicValidate,
+} from '@polkadot/util-crypto';
+
+export const KEYGEN_CONTEXT = stringToU8a('hippius/pq/keygen/v1');
+export const TX_CONTEXT = stringToU8a('hippius/pq/tx/v1');
+export const BIND_CONTEXT = stringToU8a('hippius/pq/bind/v1');
+export const ML_DSA_65_SIGNATURE_INDEX = 3;
+export const DEV_PHRASE = 'bottom drive obey lake curtain smoke basket hold race lonely fit walk';
+
+/** The 32-byte mini-secret a secret URI's phrase stands for (what sr25519 keys are made from). */
+function miniSecret(phrase, password = '') {
+  if (isHex(phrase, 256)) return hexToU8a(phrase);
+  if (!mnemonicValidate(phrase)) throw new Error('secret URI: not a valid mnemonic or 32-byte hex seed');
+  return mnemonicToMiniSecret(phrase, password);
+}
+
+/**
+ * The FIPS 204 key-generation seed for a secret URI:
+ * blake2b-256(KEYGEN_CONTEXT ‖ mini-secret ‖ for each junction: [hard ? 1 : 0] ‖ chain code).
+ *
+ * The mini-secret is never derivable from an sr25519 public key (an attacker who breaks
+ * sr25519 learns the expanded signing scalar, not the seed behind it), so this key stays safe
+ * when the classical one doesn't. Each derivation path gets its own PQ key.
+ */
+export function pqSeedFromSuri(suri) {
+  // `//Alice` means the dev phrase + `//Alice`, as in polkadot.js Keyring and sp-core.
+  const { phrase, password, path } = keyExtractSuri(suri.startsWith('//') ? `${DEV_PHRASE}${suri}` : suri);
+  const secret = miniSecret(phrase, password);
+  const junctions = path.map((j) => u8aConcat(new Uint8Array([j.isHard ? 1 : 0]), j.chainCode));
+  return blake2AsU8a(u8aConcat(KEYGEN_CONTEXT, secret, ...junctions), 256);
+}
+
+/** ML-DSA-65 key pair `{ publicKey (1952 B), secretKey }` for a secret URI. */
+export function derivePqKey(suri) {
+  return ml_dsa65.keygen(pqSeedFromSuri(suri));
+}
+
+/** The message a bind (or rotate) proof signs: SCALE `(genesis_hash, account)`. */
+export function bindMessage(genesisHash, address) {
+  return u8aConcat(genesisHash.toU8a ? genesisHash.toU8a() : hexToU8a(genesisHash), decodeAddress(address));
+}
+
+/** Proof that the holder of `pqKey` wants it bound to `address` on this chain. */
+export function bindProof(api, address, pqKey) {
+  return ml_dsa65.sign(bindMessage(api.genesisHash, address), pqKey.secretKey, { context: BIND_CONTEXT });
+}
+
+/** `pqKeys.bindPqKey` for `pair` (a classical keyring pair), ready to sign and send with it. */
+export function bindPqKeyTx(api, pair, pqKey) {
+  return api.tx.pqKeys.bindPqKey(u8aToHex(pqKey.publicKey), u8aToHex(bindProof(api, pair.address, pqKey)));
+}
+
+/** `pqKeys.rotatePqKey` to `newKey`; sign and send it with the current key's PqSigner. */
+export function rotatePqKeyTx(api, address, newKey) {
+  return api.tx.pqKeys.rotatePqKey(u8aToHex(newKey.publicKey), u8aToHex(bindProof(api, address, newKey)));
+}
+
+/** The bound ML-DSA public key of `address`, or null. */
+export async function boundPqKey(api, address) {
+  const key = await api.query.pqKeys.pqKeyOf(address);
+  return key.isSome ? key.unwrap().toU8a(true) : null;
+}
+
+/**
+ * polkadot.js `Signer` for one bound account. Signs the full transaction payload with ML-DSA-65
+ * and hands back the runtime's `ExtrinsicSignature::MlDsa65`.
+ */
+export class PqSigner {
+  #api;
+  #address;
+  #key;
+  #id = 0;
+
+  constructor(api, address, pqKey) {
+    this.#api = api;
+    this.#address = address;
+    this.#key = pqKey;
+  }
+
+  async signPayload(payload) {
+    if (payload.address !== this.#address) throw new Error(`PqSigner holds the key for ${this.#address} only`);
+    const extrinsicPayload = this.#api.registry.createType('ExtrinsicPayload', payload, { version: payload.version });
+    // `{ method: true }`: the call's bytes without a length prefix, then extra and additional
+    // signed, exactly SCALE `(call, extra, additional_signed)`. Not `.sign()`, which hashes
+    // payloads over 256 bytes.
+    const message = extrinsicPayload.toU8a({ method: true });
+    const sig = ml_dsa65.sign(message, this.#key.secretKey, { context: TX_CONTEXT });
+    // `MlDsa65(PqSignature)`: the enum index, then the BoundedVec (compact length + bytes).
+    const encoded = u8aConcat(new Uint8Array([ML_DSA_65_SIGNATURE_INDEX]), compactAddLength(sig));
+    return { id: ++this.#id, signature: u8aToHex(encoded) };
+  }
+}
