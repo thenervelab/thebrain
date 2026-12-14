@@ -26,7 +26,11 @@ seed = blake2b-256("hippius/pq/keygen/v1" ‖ mini-secret ‖ for each junction:
 - Every derivation path (`//hippius//1`) gives a different PQ key.
 - `tools/pq-cli` uses the same derivation. Both have the same test vectors (`test/derive.test.js`, `tools/pq-cli/src/main.rs`).
 
-Accounts that exist only as a polkadot.js JSON keystore don't hold the mini-secret, so they can't use this derivation (open question).
+Accounts that exist only as a polkadot.js JSON keystore don't hold the mini-secret. For them the wallet uses `randomPqKey()` and the user backs up the 32-byte `seed` it returns; `pqKeyFromSeed(seed)` restores the key.
+
+## Services
+
+`ensureBound(api, pair, pqKey)` is meant to run on every start of a service. The first time it binds the key, signed with the classical key. After that it only checks the binding and returns the `PqSigner`. It throws if the account is bound to a different key. validator-executor uses it behind `PQ_AUTO_BIND` (#97).
 
 ## What gets signed
 
@@ -45,5 +49,7 @@ npm run e2e              # against a local dev chain, see tools/pq-cli/README.md
 - PQ transfers, 2 KB payloads and `utility.batchAll` go through `PqSigner`;
 - a wrong key is refused;
 - rotation works.
+
+It also runs `ensureBound` for //Eve: the first start binds, a restart doesn't bind again, and a different key is refused.
 
 Browser extensions (polkadot.js extension, Talisman, SubWallet) can't sign ML-DSA themselves. Apps that hold the secret URI can use this signer; extension users need upstream support or a Hippius wallet.

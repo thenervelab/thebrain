@@ -5,7 +5,7 @@
 
 import { ApiPromise, Keyring, WsProvider } from '@polkadot/api';
 import { u8aEq, u8aToHex } from '@polkadot/util';
-import { PqSigner, bindPqKeyTx, boundPqKey, derivePqKey, rotatePqKeyTx } from './src/index.js';
+import { PqSigner, bindPqKeyTx, boundPqKey, derivePqKey, ensureBound, rotatePqKeyTx } from './src/index.js';
 
 const api = await ApiPromise.create({ provider: new WsProvider(process.argv[2] ?? 'ws://127.0.0.1:9944'), noInitWarn: true });
 const keyring = new Keyring({ type: 'sr25519' });
@@ -88,6 +88,19 @@ const old = await send(api.tx.balances.transferKeepAlive(charlie.address, UNIT),
 check(!old.ok, `old PQ key rejected after rotation (${old.error})`);
 const fresh = await send(api.tx.balances.transferKeepAlive(charlie.address, UNIT), ferdie.address, { signer: new PqSigner(api, ferdie.address, newKey) });
 check(fresh.ok, `new PQ key works after rotation${fresh.error ? ` (${fresh.error})` : ''}`);
+
+// 9. ensureBound, as a service calls it on every start: binds once, then just returns a signer.
+const eve = keyring.addFromUri('//Eve');
+check((await send(api.tx.balances.transferKeepAlive(eve.address, 1000n * UNIT), alice)).ok, 'fund //Eve from //Alice');
+const eveKey = derivePqKey('//Eve');
+const eveSigner = await ensureBound(api, eve, eveKey).catch((e) => e);
+check(eveSigner instanceof PqSigner, `ensureBound binds on first start${eveSigner instanceof Error ? ` (${eveSigner.message})` : ''}`);
+const nonce = (await api.query.system.account(eve.address)).nonce.toNumber();
+const again = await ensureBound(api, eve, eveKey).catch((e) => e);
+check(again instanceof PqSigner && (await api.query.system.account(eve.address)).nonce.toNumber() === nonce, 'ensureBound on restart: no second bind');
+check((await send(api.tx.balances.transferKeepAlive(charlie.address, UNIT), eve.address, { signer: again })).ok, 'service signs with the signer ensureBound returned');
+const mismatch = await ensureBound(api, eve, derivePqKey('//Eve//other')).catch((e) => e);
+check(mismatch instanceof Error, `ensureBound refuses a different key (${mismatch.message})`);
 
 await api.disconnect();
 console.log(failed ? `\n${failed} check(s) FAILED` : '\nall checks passed');

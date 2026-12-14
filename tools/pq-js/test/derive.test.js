@@ -35,3 +35,12 @@ test('derived keys sign and verify with the transaction context', () => {
 test('invalid secret URIs are rejected', () => {
   assert.throws(() => pqSeedFromSuri('not a real mnemonic phrase at all'));
 });
+
+test('random keys restore from their 32-byte backup', async () => {
+  const { randomPqKey, pqKeyFromSeed } = await import('../src/index.js');
+  const k = randomPqKey();
+  assert.equal(k.seed.length, 66);
+  assert.deepEqual(pqKeyFromSeed(k.seed).publicKey, k.publicKey);
+  assert.notDeepEqual(randomPqKey().publicKey, k.publicKey);
+  assert.throws(() => pqKeyFromSeed('0x1234'));
+});

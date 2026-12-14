@@ -4,6 +4,8 @@
 //                            that controls the sr25519 account, so users keep one backup.
 // - bindPqKey(api, pair, k)  bind that key to the account (signed with its sr25519 key, once).
 // - PqSigner                 a polkadot.js `Signer`: `tx.signAndSend(address, { signer })`.
+// - ensureBound(api, pair, k) bind on first start if needed and return the PqSigner (services).
+// - randomPqKey()            for accounts without a secret URI (JSON keystore only); back up `seed`.
 //
 // Must stay byte-for-byte in line with pallet-pq-keys and runtime/mainnet/src/pq_extrinsic.rs:
 // ML-DSA signs the full SCALE payload `(call, extra, additional_signed)` (never the >256-byte
@@ -11,7 +13,7 @@
 // `ExtrinsicSignature::MlDsa65(BoundedVec)`: 0x03, compact length, 3309 signature bytes.
 
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
-import { compactAddLength, hexToU8a, isHex, stringToU8a, u8aConcat, u8aToHex } from '@polkadot/util';
+import { compactAddLength, hexToU8a, isHex, stringToU8a, u8aConcat, u8aEq, u8aToHex } from '@polkadot/util';
 import {
   blake2AsU8a,
   decodeAddress,
@@ -54,6 +56,23 @@ export function derivePqKey(suri) {
   return ml_dsa65.keygen(pqSeedFromSuri(suri));
 }
 
+/**
+ * A random PQ key, for accounts whose secret URI isn't available (an account imported only
+ * from a polkadot.js JSON keystore). `seed` (32 bytes) is the backup: `pqKeyFromSeed(seed)`
+ * restores the same key. Accounts with a seed phrase should use `derivePqKey` instead.
+ */
+export function randomPqKey() {
+  const seed = crypto.getRandomValues(new Uint8Array(32));
+  return { seed: u8aToHex(seed), ...ml_dsa65.keygen(seed) };
+}
+
+/** Restores a key from the 32-byte `seed` that `randomPqKey` returned. */
+export function pqKeyFromSeed(seed) {
+  const bytes = hexToU8a(seed);
+  if (bytes.length !== 32) throw new Error('PQ key backup must be 32 bytes');
+  return ml_dsa65.keygen(bytes);
+}
+
 /** The message a bind (or rotate) proof signs: SCALE `(genesis_hash, account)`. */
 export function bindMessage(genesisHash, address) {
   return u8aConcat(genesisHash.toU8a ? genesisHash.toU8a() : hexToU8a(genesisHash), decodeAddress(address));
@@ -72,6 +91,40 @@ export function bindPqKeyTx(api, pair, pqKey) {
 /** `pqKeys.rotatePqKey` to `newKey`; sign and send it with the current key's PqSigner. */
 export function rotatePqKeyTx(api, address, newKey) {
   return api.tx.pqKeys.rotatePqKey(u8aToHex(newKey.publicKey), u8aToHex(bindProof(api, address, newKey)));
+}
+
+/**
+ * Makes sure `pair`'s account is bound to `pqKey`, binding it if needed, and returns a
+ * PqSigner for it. Returns null when the chain has no PQ keys pallet (an older runtime): keep
+ * signing classically. Throws if the account is bound to a different key, because nothing
+ * this process holds could sign for it.
+ */
+export async function ensureBound(api, pair, pqKey) {
+  if (!api.tx.pqKeys) return null;
+  const bound = await boundPqKey(api, pair.address);
+  if (bound && !u8aEq(bound, pqKey.publicKey)) {
+    throw new Error(`${pair.address} is bound to a different PQ key; rotate it or use the matching secret`);
+  }
+  if (!bound) await sendAndWait(bindPqKeyTx(api, pair, pqKey), pair);
+  return new PqSigner(api, pair.address, pqKey);
+}
+
+/** Signs and sends `tx`, resolving once it is in a block and rejecting if it failed. */
+export function sendAndWait(tx, account, options = {}) {
+  return new Promise((resolve, reject) => {
+    let unsub;
+    tx.signAndSend(account, options, ({ status, dispatchError }) => {
+      if (!status.isInBlock) return;
+      unsub?.();
+      if (!dispatchError) return resolve(status.asInBlock.toHex());
+      const reason = dispatchError.isModule
+        ? (({ section, name }) => `${section}.${name}`)(tx.registry.findMetaError(dispatchError.asModule))
+        : dispatchError.toString();
+      reject(new Error(reason));
+    })
+      .then((u) => (unsub = u))
+      .catch(reject);
+  });
 }
 
 /** The bound ML-DSA public key of `address`, or null. */
