@@ -96,6 +96,17 @@ use sp_runtime::{
     RuntimeDebug, SaturatedConversion,
 };
 
+/// HIP-01: any SN75 permit holder can register a `Validator` node, so a node type check alone is
+/// not trust. A validator-gated call is refunded only for the Hippius-operated validators
+/// ([`pallet_utils::TRUSTED_VALIDATORS`]), checking both the signer and the account it acts for.
+pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode) -> frame_support::dispatch::Pays {
+    if pallet_utils::is_trusted_validator(who) || pallet_utils::is_trusted_validator(main_account) {
+        frame_support::dispatch::Pays::No
+    } else {
+        frame_support::dispatch::Pays::Yes
+    }
+}
+
 #[frame_support::pallet]
 pub mod pallet {
     use super::*;
@@ -2612,7 +2623,7 @@ pub mod pallet {
         /// Signature payload (domain-separated, SCALE-encoded):
         /// `("HIPPIUS_COMPUTE_NODE_REG_V1", family, child, node_id, nonce)`
         #[pallet::call_index(10)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::register_child(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::register_child(), Pays::Yes))]
         pub fn register_child(
             origin: OriginFor<T>,
             family: T::AccountId,
@@ -2783,7 +2794,7 @@ pub mod pallet {
         ///   put in cooldown
         /// - Deposit remains reserved until `claim_unbonded`
         #[pallet::call_index(11)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_child(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_child(), Pays::Yes))]
         pub fn deregister_child(origin: OriginFor<T>, child: T::AccountId) -> DispatchResult {
             let who = ensure_signed(origin)?;
             Self::do_deregister_child(&who, child, /* force = */ false)
@@ -2818,8 +2829,8 @@ pub mod pallet {
         ///   non-Validator node type (block explorers /
         ///   indexers can distinguish from `NodeNotRegistered`).
         #[pallet::call_index(12)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_child(), Pays::No))]
-        pub fn force_deregister_child(origin: OriginFor<T>, child: T::AccountId) -> DispatchResult {
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_child(), Pays::Yes))]
+        pub fn force_deregister_child(origin: OriginFor<T>, child: T::AccountId) -> DispatchResultWithPostInfo {
             let who = ensure_signed(origin)?;
 
             // Two-step check so the resulting error variant
@@ -2834,14 +2845,15 @@ pub mod pallet {
                 Error::<T>::NotAValidator
             );
 
-            Self::do_deregister_child(&who, child, /* force = */ true)
+            Self::do_deregister_child(&who, child, /* force = */ true)?;
+            Ok(crate::validator_fee(&who, &who).into())
         }
 
         /// Claim (unbond) the deposit for a deregistered child
         /// after the unbonding period.
         #[pallet::call_index(13)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::claim_unbonded(), Pays::No))]
-        pub fn claim_unbonded(origin: OriginFor<T>, child: T::AccountId) -> DispatchResult {
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::claim_unbonded(), Pays::Yes))]
+        pub fn claim_unbonded(origin: OriginFor<T>, child: T::AccountId) -> DispatchResultWithPostInfo {
             let who = ensure_signed(origin)?;
 
             let reg = ChildRegistrations::<T>::get(&child).ok_or(Error::<T>::ChildNotRegistered)?;
@@ -2891,7 +2903,9 @@ pub mod pallet {
                 node_id: reg.node_id,
                 amount,
             });
-            Ok(())
+            // Refunded on success: only the family can claim, once, after unbonding, so a family
+            // whose free balance is all reserved can still get its deposit back.
+            Ok(Pays::No.into())
         }
 
         // --- PR-I3 audit-stats --------------------------------------------
@@ -2915,12 +2929,12 @@ pub mod pallet {
         /// epoch close. See `CHANGES.md` PR-I4 for the rationale
         /// (anti-pollution discipline).
         #[pallet::call_index(40)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::submit_audit_stats(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::submit_audit_stats(), Pays::Yes))]
         pub fn submit_audit_stats(
             origin: OriginFor<T>,
             view: AggregateView<T::MaxValidatorIdLen, T::MaxFamilyIdLen, T::MaxAuditVmKeyIdLen>,
             signed: SignedAggregateWire<T::MaxAggregateBody>,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             Self::ensure_vali_submitter(origin)?;
 
             // (1) Wire-shape sanity.
@@ -3023,23 +3037,23 @@ pub mod pallet {
                 served_units: view.served_units,
                 body_hash: body_hash_bytes,
             });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Admin placeholder: bind an Ed25519 audit-VM public key
         /// to a `node_id`. PR-I6 replaces this with the KBS-issued
         /// certificate flow.
         #[pallet::call_index(41)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_audit_vm_pubkey(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_audit_vm_pubkey(), Pays::Yes))]
         pub fn set_audit_vm_pubkey(
             origin: OriginFor<T>,
             node_id: [u8; 32],
             pubkey: [u8; 32],
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             AuditVmPubkeyByNode::<T>::insert(node_id, pubkey);
             Self::deposit_event(Event::AuditVmPubkeySet { node_id, pubkey });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         // --- #322 live attestation -----------------------------------------
@@ -3050,11 +3064,11 @@ pub mod pallet {
         /// signer_pubkey` equals `pubkey` will be accepted (modulo
         /// the rest of the verification chain). Admin-only.
         #[pallet::call_index(42)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_kbs_attestation_pubkey(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_kbs_attestation_pubkey(), Pays::Yes))]
         pub fn set_kbs_attestation_pubkey(
             origin: OriginFor<T>,
             pubkey: [u8; 32],
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             KbsAttestationPubkeys::<T>::try_mutate(|allowlist| -> DispatchResult {
                 if allowlist.iter().any(|p| p == &pubkey) {
@@ -3066,7 +3080,7 @@ pub mod pallet {
                 Ok(())
             })?;
             Self::deposit_event(Event::KbsAttestationPubkeyAdded { pubkey });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Remove an Ed25519 KBS L0 verifying key from the
@@ -3074,11 +3088,11 @@ pub mod pallet {
         /// key. Admin-only. In-flight live attestations signed by
         /// the removed key will be rejected on submission.
         #[pallet::call_index(43)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::remove_kbs_attestation_pubkey(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::remove_kbs_attestation_pubkey(), Pays::Yes))]
         pub fn remove_kbs_attestation_pubkey(
             origin: OriginFor<T>,
             pubkey: [u8; 32],
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             KbsAttestationPubkeys::<T>::try_mutate(|allowlist| -> DispatchResult {
                 let pos = allowlist
@@ -3089,7 +3103,7 @@ pub mod pallet {
                 Ok(())
             })?;
             Self::deposit_event(Event::KbsAttestationPubkeyRemoved { pubkey });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Accept one KBS-signed live attestation for a running
@@ -3127,12 +3141,12 @@ pub mod pallet {
         /// is a follow-up once we benchmark the per-call dispatch
         /// overhead.
         #[pallet::call_index(44)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::submit_live_attestation(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::submit_live_attestation(), Pays::Yes))]
         pub fn submit_live_attestation(
             origin: OriginFor<T>,
             view: LiveAttestationView<T::MaxVmIdLen>,
             signed: SignedLiveAttestationWire<T::MaxLiveAttestationBody>,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             Self::ensure_vali_submitter(origin)?;
 
             // (1) Wire-shape sanity.
@@ -3271,7 +3285,7 @@ pub mod pallet {
                 attestation_seq: view.attestation_seq,
                 body_hash: body_hash_bytes,
             });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         // --- PR-I4 vali_submit_epoch_close --------------------------------
@@ -3316,7 +3330,7 @@ pub mod pallet {
                 status_updates.len() as u32,
                 T::MaxEpochPruneKeysPerCall::get(),
             ),
-            Pays::No
+            Pays::Yes
         ))]
         pub fn vali_submit_epoch_close(
             origin: OriginFor<T>,
@@ -3416,9 +3430,9 @@ pub mod pallet {
                 epoch,
                 updates: updates_len,
             });
-            // Refund the unspent sweep budget. `Pays::No` is declared
-            // above and post-dispatch cannot upgrade it back to
-            // `Pays::Yes`, so this only ever gives block weight back.
+            // Refund the unspent sweep budget, and the fee: the call is
+            // declared `Pays::Yes`, so `pays_fee: Pays::No` here is what
+            // makes a successful close free for the submitter.
             Ok(frame_support::dispatch::PostDispatchInfo {
                 actual_weight: Some(<T as pallet::Config>::WeightInfo::vali_submit_epoch_close(
                     updates_len,
@@ -3458,7 +3472,7 @@ pub mod pallet {
         /// re-emits the event, so an operator replaying a runbook is
         /// never left guessing whether it took.
         #[pallet::call_index(56)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_vali_submitter(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_vali_submitter(), Pays::Yes))]
         pub fn set_vali_submitter(
             origin: OriginFor<T>,
             who: Option<T::AccountId>,
@@ -3473,33 +3487,33 @@ pub mod pallet {
         }
 
         #[pallet::call_index(30)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::No))]
-        pub fn set_lockup_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::Yes))]
+        pub fn set_lockup_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             LockupEnabled::<T>::put(enabled);
             Self::deposit_event(Event::LockupEnabledSet { enabled });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Admin: set the base deposit price (floor for the
         /// global fee curve).
         #[pallet::call_index(31)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::Yes))]
         pub fn set_base_child_deposit(
             origin: OriginFor<T>,
             deposit: BalanceOf<T>,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             BaseChildDepositValue::<T>::put(deposit);
             Self::deposit_event(Event::BaseChildDepositSet { deposit });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Admin: set the number of fee-free registrations per
         /// family.
         #[pallet::call_index(38)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_free_child_slots_per_family(), Pays::No))]
-        pub fn set_free_child_slots_per_family(origin: OriginFor<T>, slots: u32) -> DispatchResult {
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_free_child_slots_per_family(), Pays::Yes))]
+        pub fn set_free_child_slots_per_family(origin: OriginFor<T>, slots: u32) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             ensure!(
                 slots <= T::MaxChildrenPerFamily::get(),
@@ -3507,26 +3521,26 @@ pub mod pallet {
             );
             FreeChildSlotsPerFamily::<T>::put(slots);
             Self::deposit_event(Event::FreeChildSlotsPerFamilySet { slots });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         // --- PR-1 stake -------------------------------------------------
 
         /// Admin: enable/disable the stake-eligibility layer.
         #[pallet::call_index(32)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::No))]
-        pub fn set_stake_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::Yes))]
+        pub fn set_stake_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             StakeEnabled::<T>::put(enabled);
             Self::deposit_event(Event::StakeEnabledSet { enabled });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Admin/oracle: post the native-coin USD price (fixed-point
         /// `alpha_per_usd × 1e6`) and advance the asymmetric EMA.
         #[pallet::call_index(33)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::No))]
-        pub fn set_alpha_per_usd(origin: OriginFor<T>, spot: u128) -> DispatchResult {
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::Yes))]
+        pub fn set_alpha_per_usd(origin: OriginFor<T>, spot: u128) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             ensure!(spot > 0, Error::<T>::InvalidPrice);
             // R3: sanity band vs the current EMA. A fat-fingered or
@@ -3549,31 +3563,31 @@ pub mod pallet {
             AlphaPerUsdEma::<T>::put(new_ema);
             AlphaPerUsdLastPostBlock::<T>::put(Self::now());
             Self::deposit_event(Event::AlphaPerUsdUpdated { spot, ema: new_ema });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Admin: set the USD value-at-risk per active child that
         /// `register_child` demands collateral for while the stake
         /// layer is enabled (R2).
         #[pallet::call_index(54)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::No))]
-        pub fn set_stake_usd_per_child(origin: OriginFor<T>, usd: u128) -> DispatchResult {
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::Yes))]
+        pub fn set_stake_usd_per_child(origin: OriginFor<T>, usd: u128) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             StakeUsdPerChild::<T>::put(usd);
             Self::deposit_event(Event::StakeUsdPerChildSet { usd });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Admin: tune the oracle guard rails (R3) — the max spot
         /// deviation from the EMA (per-mille) and the max age of the
         /// last post before the stake gate fails closed.
         #[pallet::call_index(55)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::Yes))]
         pub fn set_oracle_guards(
             origin: OriginFor<T>,
             max_deviation_permille: u32,
             max_age_blocks: u32,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             ensure!(
                 max_deviation_permille > 0 && max_age_blocks > 0,
@@ -3585,25 +3599,25 @@ pub mod pallet {
                 max_deviation_permille,
                 max_age_blocks,
             });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Admin: set the minimum stake floor (cold-start entry ticket).
         #[pallet::call_index(34)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::No))]
-        pub fn set_stake_floor(origin: OriginFor<T>, floor: BalanceOf<T>) -> DispatchResult {
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::Yes))]
+        pub fn set_stake_floor(origin: OriginFor<T>, floor: BalanceOf<T>) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             StakeFloor::<T>::put(floor);
             Self::deposit_event(Event::StakeFloorSet { floor });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Admin: set the asymmetric-EMA smoothing factors (per-mille,
         /// `1..=1000`). `down` reacts to dumps (fast), `up` to pumps
         /// (slow).
         #[pallet::call_index(35)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::No))]
-        pub fn set_ema_permille(origin: OriginFor<T>, down: u32, up: u32) -> DispatchResult {
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::Yes))]
+        pub fn set_ema_permille(origin: OriginFor<T>, down: u32, up: u32) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             ensure!(
                 down > 0 && down <= 1000 && up > 0 && up <= 1000,
@@ -3612,7 +3626,7 @@ pub mod pallet {
             EmaDownPermille::<T>::put(down);
             EmaUpPermille::<T>::put(up);
             Self::deposit_event(Event::EmaPermilleSet { down, up });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Staker: reserve additional native collateral.
@@ -3748,28 +3762,28 @@ pub mod pallet {
 
         /// Admin: enable/disable slashing (global kill-switch).
         #[pallet::call_index(46)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::No))]
-        pub fn set_slashing_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::Yes))]
+        pub fn set_slashing_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             SlashingEnabled::<T>::put(enabled);
             Self::deposit_event(Event::SlashingEnabledSet { enabled });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Admin: set the slash beneficiary (`None` ⇒ burn slashed funds).
         #[pallet::call_index(47)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::Yes))]
         pub fn set_slash_beneficiary(
             origin: OriginFor<T>,
             beneficiary: Option<T::AccountId>,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             match &beneficiary {
                 Some(b) => SlashBeneficiary::<T>::put(b),
                 None => SlashBeneficiary::<T>::kill(),
             }
             Self::deposit_event(Event::SlashBeneficiarySet { beneficiary });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Authority: slash `owner`'s stake for a proven breach. The
@@ -3777,17 +3791,17 @@ pub mod pallet {
         /// and submits this, the same way it drives `set_miner_status`.
         /// No-op on balance while the kill-switch is off (event only).
         #[pallet::call_index(48)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_child(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::deregister_child(), Pays::Yes))]
         pub fn slash_stake(
             origin: OriginFor<T>,
             owner: T::AccountId,
             amount: BalanceOf<T>,
             reason: SlashReason,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             ensure!(!amount.is_zero(), Error::<T>::ZeroStake);
             Self::do_slash(&owner, amount, reason);
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         // --- PR-3 marketplace -------------------------------------------
@@ -3921,12 +3935,12 @@ pub mod pallet {
 
         /// Admin: set the price floor/ceiling.
         #[pallet::call_index(52)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_base_child_deposit(), Pays::Yes))]
         pub fn set_price_bounds(
             origin: OriginFor<T>,
             floor: u128,
             ceiling: Option<u128>,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             if let Some(c) = ceiling {
                 ensure!(floor <= c, Error::<T>::InvalidPricePolicy);
@@ -3937,20 +3951,20 @@ pub mod pallet {
                 None => PriceCeiling::<T>::kill(),
             }
             Self::deposit_event(Event::PriceBoundsSet { floor, ceiling });
-            Ok(())
+            Ok(Pays::No.into())
         }
 
         /// Admin: set the price-change policy — minimum interval, notice
         /// window, and the max per-step ratio (`numer/denom`, `≥ 1`).
         #[pallet::call_index(53)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::No))]
+        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_lockup_enabled(), Pays::Yes))]
         pub fn set_price_change_policy(
             origin: OriginFor<T>,
             min_interval: BlockNumberFor<T>,
             notice: BlockNumberFor<T>,
             max_numer: u32,
             max_denom: u32,
-        ) -> DispatchResult {
+        ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             ensure!(
                 max_denom > 0 && max_numer >= max_denom,
@@ -3966,7 +3980,7 @@ pub mod pallet {
                 max_numer,
                 max_denom,
             });
-            Ok(())
+            Ok(Pays::No.into())
         }
     }
 
