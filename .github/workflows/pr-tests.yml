@@ -34,11 +34,8 @@ jobs:
         with:
           shared-key: pr-tests
 
-      # All mainnet-runtime integration suites (runtime/mainnet/tests/*:
-      # miner payments, adversarial, referral, prune_stale_node_weights, ...).
-      # `--test '*'` deliberately skips the runtime lib unittests: the
-      # auto-generated construct_runtime integrity test fails on a
-      # pre-existing staking config issue (slash defer 10 >= bonding 8),
-      # unrelated to PRs under test.
-      - name: Run runtime integration tests
-        run: cargo test -p hippius-mainnet-runtime --test '*'
+      # Runtime lib unit tests (including the construct_runtime integrity
+      # test, which passes now that SlashDeferDuration < BondingDuration)
+      # and all integration suites in runtime/mainnet/tests/*.
+      - name: Run runtime tests
+        run: cargo test -p hippius-mainnet-runtime --lib --test '*'
