@@ -123,7 +123,6 @@ sc-consensus-manual-seal = { workspace = true }
 sp-consensus = { workspace = true }
 sp-transaction-storage-proof = { workspace = true }
 
-hippius-crypto-primitives = { workspace = true }
 hippius-primitives = { workspace = true, features = ["std"] }
 hippius-mainnet-runtime = { workspace = true, optional = true }
 futures-timer = { workspace = true }

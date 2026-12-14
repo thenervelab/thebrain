@@ -28,6 +28,10 @@ pub mod migrations;
 #[cfg(test)]
 mod fee_free_tests;
 pub mod precompiles;
+pub mod signed_extensions;
+#[cfg(test)]
+mod fee_tests;
+pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;
 use sp_core::crypto::Ss58Codec;
@@ -845,8 +849,9 @@ impl pallet_balances::Config for Runtime {
 }
 
 parameter_types! {
-	// pub const TransactionByteFee: Balance = MILLIUNIT;
-	pub const TransactionByteFee: Balance = MILLIUNIT / 2;
+	// Per-byte fee: ~0.000075 UNIT for a 150-byte transfer. Fees scale with size, so a
+	// ~5.5 KB post-quantum transaction still costs ~37x a 150-byte ed25519 one.
+	pub const TransactionByteFee: Balance = MICROUNIT / 2;
 	// pub const OperationalFeeMultiplier: u8 = 5;
 	pub const OperationalFeeMultiplier: u8 = 2;
 	pub const TargetBlockFullness: Perquintill = Perquintill::from_percent(25);
@@ -863,7 +868,10 @@ impl pallet_transaction_payment::Config for Runtime {
 	type OnChargeTransaction = CurrencyAdapter<Balances, impls::HippocampusFees<Runtime>>;
 	type OperationalFeeMultiplier = OperationalFeeMultiplier;
 	type WeightToFee = IdentityFee<Balance>;
-	type LengthToFee = IdentityFee<Balance>;
+	// Charge per encoded byte. Signatures are checked before fees are charged, so this
+	// prices large valid extrinsics (e.g. post-quantum signatures) but does not stop spam
+	// with invalid ones; that is handled by transaction-pool limits on the node.
+	type LengthToFee = frame_support::weights::ConstantMultiplier<Balance, TransactionByteFee>;
 	type FeeMultiplierUpdate = pallet_transaction_payment::ConstFeeMultiplier<FeeMultiplier>;
 	// type FeeMultiplierUpdate = TargetedFeeAdjustment<
 	// 	Self,
@@ -1682,7 +1690,7 @@ where
 			.saturating_sub(1);
 		let era = Era::mortal(period, current_block);
 		let extra = (
-			frame_system::CheckNonZeroSender::<Runtime>::new(),
+			CheckSender::<Runtime>::new(),
 			frame_system::CheckSpecVersion::<Runtime>::new(),
 			frame_system::CheckTxVersion::<Runtime>::new(),
 			frame_system::CheckGenesis::<Runtime>::new(),
@@ -2464,7 +2472,7 @@ pub type SignedBlock = generic::SignedBlock<Block>;
 pub type BlockId = generic::BlockId<Block>;
 /// The SignedExtension to the basic transaction logic.
 pub type SignedExtra = (
-	frame_system::CheckNonZeroSender<Runtime>,
+	CheckSender<Runtime>,
 	frame_system::CheckSpecVersion<Runtime>,
 	frame_system::CheckTxVersion<Runtime>,
 	frame_system::CheckGenesis<Runtime>,
@@ -3456,6 +3464,24 @@ impl_runtime_apis! {
 				equivocation_proof,
 				key_owner_proof,
 			)
+		}
+	}
+
+	#[cfg(feature = "try-runtime")]
+	impl frame_try_runtime::TryRuntime<Block> for Runtime {
+		fn on_runtime_upgrade(checks: frame_try_runtime::UpgradeCheckSelect) -> (Weight, Weight) {
+			let weight = Executive::try_runtime_upgrade(checks).unwrap();
+			(weight, BlockWeights::get().max_block)
+		}
+
+		fn execute_block(
+			block: Block,
+			state_root_check: bool,
+			signature_check: bool,
+			select: frame_try_runtime::TryStateSelect,
+		) -> Weight {
+			Executive::try_execute_block(block, state_root_check, signature_check, select)
+				.expect("execute-block failed")
 		}
 	}
 
