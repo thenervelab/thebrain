@@ -17,7 +17,10 @@ struct PqKey(ml_dsa_65::PrivateKey, Vec<u8>);
 
 impl PqKey {
 	fn new(seed: u8) -> Self {
-		let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[seed; 32]);
+		Self::from_seed([seed; 32])
+	}
+	fn from_seed(seed: [u8; 32]) -> Self {
+		let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&seed);
 		Self(sk, pk.into_bytes().to_vec())
 	}
 	fn sign(&self, msg: &[u8], ctx: &[u8]) -> Vec<u8> {
@@ -458,3 +461,115 @@ fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 		assert_eq!(held(&lost), 0);
 	});
 }
+
+// Phase 5: offchain workers sign with the node's PQ key once their account is bound.
+//
+// `create_transaction` signs with `CheckMetadataHash` enabled, which needs the metadata hash that
+// release builds embed. Native test builds don't have it, so these tests run only when one is
+// given at compile time:
+//   RUNTIME_METADATA_HASH=0x$(printf '11%.0s' {1..32}) cargo test -p hippius-mainnet-runtime --lib pq_spike
+
+#[cfg(test)]
+const METADATA_HASH_SET: bool = option_env!("RUNTIME_METADATA_HASH").is_some();
+
+mod ocw {
+	use super::*;
+	use frame_system::offchain::CreateSignedTransaction;
+	use pallet_pq_keys::ocw::{pq_seed_from_suri, public_from_seed, seed_key};
+	use sp_core::offchain::{testing::TestOffchainExt, OffchainDbExt, OffchainWorkerExt, StorageKind};
+	use sp_keystore::{testing::MemoryKeystore, Keystore, KeystoreExt};
+
+	const HIPS: sp_core::crypto::KeyTypeId = pallet_execution_unit::KEY_TYPE;
+
+	/// An externality with offchain storage and a keystore holding `//Bob` as a `hips` key, the
+	/// way a node operator inserts it.
+	fn ocw_ext() -> (sp_io::TestExternalities, AccountId, sr25519::Public) {
+		let mut ext = ext();
+		let (offchain, _) = TestOffchainExt::new();
+		ext.register_extension(OffchainDbExt::new(offchain.clone()));
+		ext.register_extension(OffchainWorkerExt::new(offchain));
+		let keystore = MemoryKeystore::new();
+		let public = keystore.sr25519_generate_new(HIPS, Some("//Bob")).unwrap();
+		ext.register_extension(KeystoreExt::new(keystore));
+		(ext, AccountId::from(public), public)
+	}
+
+	/// What the node writes for `suri` (crate::pq_keys in the node).
+	fn node_writes_seed(who: &AccountId, suri: &str) {
+		let seed = pq_seed_from_suri(suri).unwrap();
+		sp_io::offchain::local_storage_set(StorageKind::PERSISTENT, &seed_key(who.as_ref()), &seed);
+	}
+
+	/// An offchain worker submitting a transfer as `public`, as pallets do through `Signer`.
+	fn ocw_tx(public: sr25519::Public, who: &AccountId) -> Option<UncheckedExtrinsic> {
+		let nonce = System::account_nonce(who);
+		let (call, (address, sig, extra)) =
+			<Runtime as CreateSignedTransaction<RuntimeCall>>::create_transaction::<
+				pallet_execution_unit::crypto::TestAuthId,
+			>(transfer(), public.into(), who.clone(), nonce)?;
+		Some(UncheckedExtrinsic::new_signed(call, address, sig, extra))
+	}
+
+	fn is_pq(xt: &UncheckedExtrinsic) -> bool {
+		matches!(xt.0.0.signature.as_ref().map(|s| &s.1), Some(ExtrinsicSignature::MlDsa65(_)))
+	}
+
+	#[test]
+	fn ocw_signs_classically_until_bound_then_with_the_nodes_pq_key() {
+		if !METADATA_HASH_SET {
+			eprintln!("skipped: set RUNTIME_METADATA_HASH at compile time (see above)");
+			return;
+		}
+		let (mut ext, who, public) = ocw_ext();
+		ext.execute_with(|| {
+			fund(&who);
+
+			// Unbound: classical, and it applies.
+			let xt = ocw_tx(public, &who).expect("signed");
+			assert!(!is_pq(&xt));
+			assert_ok!(Executive::apply_extrinsic(xt).expect("valid"));
+
+			// The node wrote the seed it derives from the keystore entry; the account binds the
+			// same key a wallet derives from //Bob.
+			node_writes_seed(&who, "//Bob");
+			bind(&who, &PqKey::from_seed(pq_seed_from_suri("//Bob").unwrap()));
+
+			// Bound: ML-DSA-65 over the full payload, and it applies.
+			let xt = ocw_tx(public, &who).expect("signed");
+			assert!(is_pq(&xt));
+			assert_ok!(Executive::apply_extrinsic(xt).expect("valid"));
+			assert_eq!(Balances::free_balance(AccountId::from([7; 32])), 2 * UNIT);
+		});
+	}
+
+	#[test]
+	fn ocw_refuses_to_sign_for_a_bound_account_without_the_matching_pq_key() {
+		if !METADATA_HASH_SET {
+			eprintln!("skipped: set RUNTIME_METADATA_HASH at compile time (see above)");
+			return;
+		}
+		let (mut ext, who, public) = ocw_ext();
+		ext.execute_with(|| {
+			fund(&who);
+			bind(&who, &PqKey::from_seed(pq_seed_from_suri("//Bob").unwrap()));
+
+			// No seed: a classical signature would be rejected, so nothing is produced.
+			assert!(ocw_tx(public, &who).is_none());
+
+			// A seed for another key (the account was bound from elsewhere): still nothing.
+			node_writes_seed(&who, "//Charlie");
+			assert!(ocw_tx(public, &who).is_none());
+
+			// The right seed: signs.
+			node_writes_seed(&who, "//Bob");
+			assert!(ocw_tx(public, &who).map_or(false, |xt| is_pq(&xt)));
+		});
+	}
+
+	#[test]
+	fn node_and_wallet_derive_the_same_pq_key() {
+		let seed = pq_seed_from_suri("//Bob").unwrap();
+		assert_eq!(public_from_seed(&seed).to_vec(), PqKey::from_seed(seed).1);
+	}
+}
+

@@ -12,6 +12,10 @@ frame-support = { workspace = true }
 frame-system = { workspace = true }
 sp-runtime = { default-features = false, workspace = true }
 sp-std = { workspace = true }
+sp-io = { workspace = true }
+sp-core = { workspace = true }
+hex = { workspace = true }
+log = { workspace = true }
 frame-benchmarking = { optional = true, workspace = true }
 fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
 
@@ -24,6 +28,10 @@ std = [
 	"frame-system/std",
 	"sp-runtime/std",
 	"sp-std/std",
+	"sp-io/std",
+	"sp-core/std",
+	"hex/std",
+	"log/std",
 	"frame-benchmarking?/std",
 ]
 runtime-benchmarks = [

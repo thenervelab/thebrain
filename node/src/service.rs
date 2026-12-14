@@ -288,6 +288,7 @@ pub struct RunFullParams {
 	pub rpc_config: RpcConfig,
 	pub debug_output: Option<std::path::PathBuf>,
 	pub auto_insert_keys: bool,
+	pub pq_auto_bind: bool,
 	pub bandwidth_mbps: Option<f32>,
 	pub storage_bytes: Option<f32>,
 	pub uptime: Option<f32>,
@@ -303,6 +304,7 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 		rpc_config,
 		debug_output: _,
 		auto_insert_keys,
+		pq_auto_bind,
 		bandwidth_mbps,
 		storage_bytes,
 		uptime,
@@ -448,6 +450,17 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 			.run(client.clone(), task_manager.spawn_handle())
 			.boxed(),
 		);
+
+		// PQ keys for offchain workers (Phase 5): derived from the keystore's `hips` entries.
+		if let (sc_service::config::KeystoreConfig::Path { path, .. }, Some(db)) =
+			(&config.keystore, backend.offchain_storage())
+		{
+			task_manager.spawn_handle().spawn(
+				"pq-ocw-keys",
+				None,
+				crate::pq_keys::run(path.clone(), db, pq_auto_bind),
+			);
+		}
 
 		// Store the PeerId in offchain storage
 		let local_peer_id: PeerId = network.local_peer_id();

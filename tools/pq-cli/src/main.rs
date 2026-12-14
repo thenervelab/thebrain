@@ -21,7 +21,7 @@ use hippius_mainnet_runtime::{
 };
 use jsonrpsee::{core::client::ClientT, http_client::HttpClientBuilder, rpc_params};
 use sp_core::{
-	crypto::{DeriveJunction, ExposeSecret, SecretUri, Ss58Codec},
+	crypto::Ss58Codec,
 	hashing::{blake2_128, blake2_256, twox_128},
 	sr25519, Pair, H256,
 };
@@ -131,25 +131,8 @@ impl PqKey {
 /// The mini-secret can't be recovered from an sr25519 public key, so the PQ key stays safe when
 /// the classical one doesn't.
 fn pq_seed_from_suri(suri: &str) -> Result<[u8; 32], String> {
-	let uri: SecretUri = suri.parse().map_err(|e| format!("bad secret URI: {e:?}"))?;
-	let phrase = uri.phrase.expose_secret();
-	let password = uri.password.as_ref().map(|p| p.expose_secret().as_str());
-	let mini: [u8; 32] = if let Some(h) = phrase.strip_prefix("0x") {
-		hex::decode(h).ok().and_then(|b| b.try_into().ok()).ok_or("hex seed must be 32 bytes")?
-	} else {
-		sr25519::Pair::from_phrase(phrase, password).map_err(|e| format!("bad mnemonic: {e:?}"))?.1
-	};
-	let mut data = b"hippius/pq/keygen/v1".to_vec();
-	data.extend_from_slice(&mini);
-	for j in &uri.junctions {
-		let (hard, cc) = match j {
-			DeriveJunction::Hard(cc) => (1u8, cc),
-			DeriveJunction::Soft(cc) => (0u8, cc),
-		};
-		data.push(hard);
-		data.extend_from_slice(cc);
-	}
-	Ok(blake2_256(&data))
+	// The node derives offchain workers' PQ keys with the same function (pallet_pq_keys::ocw).
+	pallet_pq_keys::ocw::pq_seed_from_suri(suri).map_err(Into::into)
 }
 
 fn account(s: &str) -> AccountId {

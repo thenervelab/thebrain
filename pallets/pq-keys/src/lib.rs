@@ -50,6 +50,8 @@ pub fn verify_ml_dsa_65(public: &[u8], sig: &[u8], msg: &[u8], ctx: &[u8]) -> bo
 	PublicKey::try_from_bytes(pk).map_or(false, |pk| pk.verify(msg, &sig, ctx))
 }
 
+pub mod ocw;
+
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
 pub mod weights;
@@ -72,7 +74,7 @@ pub mod pallet {
 	pub type BalanceOf<T> = <<T as Config>::Currency as Inspect<<T as frame_system::Config>::AccountId>>::Balance;
 
 	#[pallet::config]
-	pub trait Config: frame_system::Config {
+	pub trait Config: frame_system::Config + frame_system::offchain::CreateSignedTransaction<Call<Self>> {
 		type RuntimeEvent: From<Event<Self>> + IsType<<Self as frame_system::Config>::RuntimeEvent>;
 		type WeightInfo: crate::WeightInfo;
 		type RuntimeHoldReason: From<HoldReason>;
@@ -81,6 +83,15 @@ pub mod pallet {
 		/// Held from the account when it binds a key, for the ~2 KB the key occupies in state.
 		#[pallet::constant]
 		type BindDeposit: Get<BalanceOf<Self>>;
+		/// The node keystore key type offchain workers sign with (`hips`); used by auto-bind.
+		type AuthorityId: frame_system::offchain::AppCrypto<Self::Public, Self::Signature>;
+	}
+
+	#[pallet::hooks]
+	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+		fn offchain_worker(now: BlockNumberFor<T>) {
+			Self::ocw_auto_bind(now);
+		}
 	}
 
 	/// Why this pallet holds funds.

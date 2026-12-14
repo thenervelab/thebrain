@@ -1706,15 +1706,24 @@ where
 			pallet_transaction_payment::ChargeTransactionPayment::<Runtime>::from(tip),
 			frame_metadata_hash_extension::CheckMetadataHash::<Runtime>::new(true),
 		);
-		let raw_payload = SignedPayload::new(call, extra)
-			.map_err(|e| {
-				log::warn!("Unable to create signed payload: {:?}", e);
-			})
-			.ok()?;
-		let signature = raw_payload.using_encoded(|payload| C::sign(payload, public))?;
+		// A PQ-bound account must sign with ML-DSA-65 over the full payload (Phase 5): the node
+		// keeps the account's PQ seed in its offchain storage. Unbound accounts sign as before.
+		let signature = match pallet_pq_keys::Pallet::<Runtime>::ocw_signature(&account, || {
+			pq_extrinsic::UncheckedExtrinsic::pq_signing_payload(&call, &extra).ok()
+		}) {
+			pallet_pq_keys::ocw::OcwSignature::MlDsa65(sig) => pq_signature::ExtrinsicSignature::MlDsa65(sig),
+			pallet_pq_keys::ocw::OcwSignature::CannotSign => return None,
+			pallet_pq_keys::ocw::OcwSignature::Classical => {
+				let raw_payload = SignedPayload::new(call.clone(), extra.clone())
+					.map_err(|e| {
+						log::warn!("Unable to create signed payload: {:?}", e);
+					})
+					.ok()?;
+				raw_payload.using_encoded(|payload| C::sign(payload, public))?.into()
+			},
+		};
 		let address = Indices::unlookup(account);
-		let (call, extra, _) = raw_payload.deconstruct();
-		Some((call, (address, signature.into(), extra)))
+		Some((call, (address, signature, extra)))
 	}
 }
 
@@ -2377,6 +2386,7 @@ impl pallet_pq_keys::Config for Runtime {
 	type RuntimeHoldReason = RuntimeHoldReason;
 	type Currency = Balances;
 	type BindDeposit = PqBindDeposit;
+	type AuthorityId = pallet_execution_unit::crypto::TestAuthId;
 }
 
 construct_runtime!(
