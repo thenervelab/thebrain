@@ -7,7 +7,8 @@
   "main": "src/index.js",
   "scripts": {
     "test": "node --test test/",
-    "e2e": "node e2e.mjs"
+    "e2e": "node e2e.mjs",
+    "report": "node report.mjs"
   },
   "dependencies": {
     "@noble/post-quantum": "0.8.0",

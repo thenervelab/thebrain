@@ -34,6 +34,20 @@ Binding holds a deposit (`PqKeys::BindDeposit`, 1 UNIT on mainnet) for the key's
 
 `ensureBound(api, pair, pqKey)` is meant to run on every start of a service. The first time it binds the key, signed with the classical key. After that it only checks the binding and returns the `PqSigner`. It throws if the account is bound to a different key. validator-executor uses it behind `PQ_AUTO_BIND` (#97).
 
+## Readiness report (Phase 9)
+
+```bash
+npm run report -- wss://rpc.hippius.network            # human-readable
+npm run report -- wss://rpc.hippius.network --json     # for dashboards and alerts
+```
+
+Read-only. It says whether the classical freeze is safe, and why not if it isn't. Ready needs all three:
+- **Every account that must keep working is bound:** sudo, council, session validators, validator node owners and their proxies, and the pallets' service and admin lists (marketplace, arion, compute-scoring, alpha-bridge, hippocampus, registration, metagraph). Each unbound one is listed with its role.
+- **Bound accounts hold at least `--min-value` % of issuance** (default 99).
+- **At least `--min-active` % of active accounts are bound** (default 95). Active means it has sent a transaction and holds at least 1 UNIT.
+
+It also reports the share of stake bonded by bound stashes, and the largest unbound active accounts. It reads large maps a page at a time, so it is safe to run against the public RPC. EVM-mapped accounts aren't counted.
+
 ## What gets signed
 
 ML-DSA-65, with context `hippius/pq/tx/v1`, over the full SCALE `(call, extra, additional_signed)`. Unlike sr25519, it is never hashed when over 256 bytes. The signature is the runtime's `ExtrinsicSignature::MlDsa65`: `0x03`, compact length, then the 3,309 signature bytes. Bind and rotate proofs sign SCALE `(genesis_hash, account)` with context `hippius/pq/bind/v1`.
