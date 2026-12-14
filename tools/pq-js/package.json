@@ -8,7 +8,8 @@
   "scripts": {
     "test": "node --test test/",
     "e2e": "node e2e.mjs",
-    "report": "node report.mjs"
+    "report": "node report.mjs",
+    "send": "node send.mjs"
   },
   "dependencies": {
     "@noble/post-quantum": "0.8.0",

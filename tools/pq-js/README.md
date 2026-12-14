@@ -34,6 +34,30 @@ Binding holds a deposit (`PqKeys::BindDeposit`, 1 UNIT on mainnet) for the key's
 
 `ensureBound(api, pair, pqKey)` is meant to run on every start of a service. The first time it binds the key, signed with the classical key. After that it only checks the binding and returns the `PqSigner`. It throws if the account is bound to a different key. validator-executor uses it behind `PQ_AUTO_BIND` (#97).
 
+## Signing as a bound account: `send.mjs` (sudo, council, admins)
+
+The polkadot.js extension can't sign ML-DSA, so a bound account signs here instead. The secret URI comes from `PQ_SURI` or a hidden prompt, never from the command line. Every send prints the decoded call and asks before signing (`--yes` skips that).
+
+```bash
+npm run send -- status   --url <ws>                 # address, sudo?, balance, bound or not
+npm run send -- bind     --url <ws>                 # one time: bind the PQ key (1 UNIT deposit, no unbind)
+npm run send -- call     0x…  --url <ws>            # any call, as encoded call data
+npm run send -- set-code runtime.wasm --url <ws>    # sudo runtime upgrade
+```
+
+For `call`, build the call in polkadot.js Apps (Developer > Extrinsics, e.g. `sudo.sudo(...)`), copy its **encoded call data**, and paste it here. Before binding, the same commands sign classically.
+
+### Runbook: sudo (decided 2026-12-14)
+
+Sudo stays classical (no multisig) until the external audit passes. After that:
+
+1. Rehearse on a dev chain or testnet: `bind`, then `set-code` with the next runtime, then a `call`.
+2. On mainnet, run `status` with the sudo secret URI. It must say `(sudo key)` and `not bound`.
+3. Run `bind`. From then on the extension can no longer sign for sudo, and classical sudo transactions are rejected.
+4. Do every sudo action with `call` / `set-code`. Keep the secret URI backed up: it derives both keys.
+
+Council members and admin accounts follow the same steps after the audit.
+
 ## Readiness report (Phase 9)
 
 ```bash
