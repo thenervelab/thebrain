@@ -2474,7 +2474,6 @@ type Migrations = (
 	migrations::ActivateMinerPaymentBank<Runtime>,
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
 	migrations::SeedArionAdminAccounts<Runtime>,
-	migrations::RekeyQueuedSlashes<Runtime>,
 	pallet_account_profile::migrations::InitUsedChallengeCount<Runtime>,
 );
 
