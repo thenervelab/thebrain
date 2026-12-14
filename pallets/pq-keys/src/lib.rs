@@ -5,8 +5,9 @@
 //! 3,309-byte signature. Once an account is bound, the runtime's extrinsic signature type rejects
 //! classical (ed25519/sr25519/ecdsa) signatures for it.
 //!
-//! Not production-ready: unbenchmarked weights, no key rotation or recovery, no freeze switch,
-//! no proxy/multisig delegate filter, no hybrid signature.
+//! Binding holds a deposit (`BindDeposit`) for the key's storage. There is no unbind (going
+//! back to classical would allow downgrades), so the hold stays as long as the account exists.
+//! Root recovery (`force_set_pq_key`) takes no deposit.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -58,17 +59,35 @@ pub use weights::WeightInfo;
 pub mod pallet {
 	use super::*;
 	use codec::Encode;
-	use frame_support::pallet_prelude::*;
+	use frame_support::{
+		pallet_prelude::*,
+		traits::fungible::{Inspect, Mutate, MutateHold},
+	};
 	use frame_system::pallet_prelude::*;
 	use sp_runtime::traits::Zero;
 
 	#[pallet::pallet]
 	pub struct Pallet<T>(_);
 
+	pub type BalanceOf<T> = <<T as Config>::Currency as Inspect<<T as frame_system::Config>::AccountId>>::Balance;
+
 	#[pallet::config]
 	pub trait Config: frame_system::Config {
 		type RuntimeEvent: From<Event<Self>> + IsType<<Self as frame_system::Config>::RuntimeEvent>;
 		type WeightInfo: crate::WeightInfo;
+		type RuntimeHoldReason: From<HoldReason>;
+		/// Holds the bind deposit.
+		type Currency: Mutate<Self::AccountId> + MutateHold<Self::AccountId, Reason = Self::RuntimeHoldReason>;
+		/// Held from the account when it binds a key, for the ~2 KB the key occupies in state.
+		#[pallet::constant]
+		type BindDeposit: Get<BalanceOf<Self>>;
+	}
+
+	/// Why this pallet holds funds.
+	#[pallet::composite_enum]
+	pub enum HoldReason {
+		/// The deposit for a bound ML-DSA-65 key.
+		BindDeposit,
 	}
 
 	/// The ML-DSA-65 public key bound to an account.
@@ -84,8 +103,9 @@ pub mod pallet {
 	#[pallet::event]
 	#[pallet::generate_deposit(pub(super) fn deposit_event)]
 	pub enum Event<T: Config> {
-		/// An ML-DSA-65 key was bound to `who`. Classical signatures for `who` now fail.
-		PqKeyBound { who: T::AccountId },
+		/// An ML-DSA-65 key was bound to `who`, and `deposit` is held for it. Classical
+		/// signatures for `who` now fail.
+		PqKeyBound { who: T::AccountId, deposit: BalanceOf<T> },
 		/// `who` replaced its ML-DSA-65 key.
 		PqKeyRotated { who: T::AccountId },
 		/// Root set `who`'s ML-DSA-65 key (recovery).
@@ -113,8 +133,10 @@ pub mod pallet {
 			let who = ensure_signed(origin)?;
 			ensure!(!PqKeyOf::<T>::contains_key(&who), Error::<T>::AlreadyBound);
 			Self::ensure_proof(&who, &public, &proof)?;
+			let deposit = T::BindDeposit::get();
+			T::Currency::hold(&HoldReason::BindDeposit.into(), &who, deposit)?;
 			PqKeyOf::<T>::insert(&who, public);
-			Self::deposit_event(Event::PqKeyBound { who });
+			Self::deposit_event(Event::PqKeyBound { who, deposit });
 			Ok(())
 		}
 
@@ -135,6 +157,7 @@ pub mod pallet {
 		/// Root recovery: sets `who`'s ML-DSA-65 key, whether or not one is bound. For an
 		/// owner who lost their PQ key, or an unbound account after the classical freeze. The
 		/// new key's holder must still sign `proof`, so root can't set a key nobody holds.
+		/// Takes no deposit; an existing bind deposit stays held.
 		#[pallet::call_index(2)]
 		#[pallet::weight(<T as Config>::WeightInfo::force_set_pq_key())]
 		pub fn force_set_pq_key(

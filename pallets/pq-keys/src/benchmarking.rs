@@ -2,7 +2,7 @@
 //!
 //! The three key-setting calls are dominated by one ML-DSA-65 verification (the proof of
 //! possession over the 64-byte [`Pallet::bind_message`]). Each is posed at its most expensive
-//! path: `force_set_pq_key` replaces an existing key.
+//! path: `bind_pq_key` holds the deposit, `force_set_pq_key` replaces an existing key.
 //!
 //! Run:
 //!
@@ -22,7 +22,12 @@ use crate::pallet::{ClassicalFrozen, Pallet as PqKeys, PqKeyOf};
 use fips204::ml_dsa_65;
 use fips204::traits::{KeyGen, SerDes, Signer};
 use frame_benchmarking::v2::*;
+use frame_support::traits::{
+	fungible::{Inspect, InspectHold, Mutate},
+	Get,
+};
 use frame_system::RawOrigin;
+use sp_runtime::traits::Saturating;
 
 /// A deterministic ML-DSA-65 key and its proof of possession for `who`.
 fn key_and_proof<T: Config>(seed: u8, who: &T::AccountId) -> (PqPublicKey, PqSignature) {
@@ -40,12 +45,15 @@ mod benchmarks {
 	#[benchmark]
 	fn bind_pq_key() {
 		let who: T::AccountId = whitelisted_caller();
+		let deposit = T::BindDeposit::get();
+		T::Currency::set_balance(&who, deposit.saturating_mul(10u32.into()).saturating_add(T::Currency::minimum_balance()));
 		let (pk, proof) = key_and_proof::<T>(1, &who);
 
 		#[extrinsic_call]
 		_(RawOrigin::Signed(who.clone()), pk, proof);
 
 		assert!(PqKeys::<T>::is_bound(&who));
+		assert_eq!(T::Currency::balance_on_hold(&HoldReason::BindDeposit.into(), &who), deposit);
 	}
 
 	#[benchmark]

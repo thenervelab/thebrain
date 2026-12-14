@@ -28,6 +28,8 @@ seed = blake2b-256("hippius/pq/keygen/v1" ‖ mini-secret ‖ for each junction:
 
 Accounts that exist only as a polkadot.js JSON keystore don't hold the mini-secret. For them the wallet uses `randomPqKey()` and the user backs up the 32-byte `seed` it returns; `pqKeyFromSeed(seed)` restores the key.
 
+Binding holds a deposit (`PqKeys::BindDeposit`, 1 UNIT on mainnet) for the key's ~2 KB of state, so the account needs that much free balance. There is no unbind, so the deposit stays held; root recovery (`force_set_pq_key`) takes none.
+
 ## Services
 
 `ensureBound(api, pair, pqKey)` is meant to run on every start of a service. The first time it binds the key, signed with the classical key. After that it only checks the binding and returns the `PqSigner`. It throws if the account is bound to a different key. validator-executor uses it behind `PQ_AUTO_BIND` (#97).

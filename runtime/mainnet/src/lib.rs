@@ -2366,9 +2366,17 @@ impl pallet_proxy::Config for Runtime {
 }
 
 // Create the runtime by composing the FRAME pallets that were previously configured.
+parameter_types! {
+	/// Held when an account binds an ML-DSA-65 key (~2 KB of state, kept for good).
+	pub const PqBindDeposit: Balance = UNIT;
+}
+
 impl pallet_pq_keys::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	type WeightInfo = pallet_pq_keys::weights::SubstrateWeight<Runtime>;
+	type RuntimeHoldReason = RuntimeHoldReason;
+	type Currency = Balances;
+	type BindDeposit = PqBindDeposit;
 }
 
 construct_runtime!(

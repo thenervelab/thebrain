@@ -94,7 +94,11 @@ fn signer_of(xt: UncheckedExtrinsic) -> Option<AccountId> {
 	}
 }
 
+/// Binds `key` to `who`, first topping `who` up to cover the bind deposit if needed.
 fn bind(who: &AccountId, key: &PqKey) {
+	if Balances::free_balance(who) < 10 * PqBindDeposit::get() {
+		let _ = Balances::make_free_balance_be(who, 10 * PqBindDeposit::get());
+	}
 	let proof = key.sign(&PqKeys::bind_message(who), pallet_pq_keys::BIND_CONTEXT);
 	assert_ok!(PqKeys::bind_pq_key(
 		RuntimeOrigin::signed(who.clone()),
@@ -411,5 +415,46 @@ fn classical_freeze_rejects_classical_signatures_for_everyone_and_is_reversible(
 		assert_ok!(PqKeys::set_classical_frozen(RuntimeOrigin::root(), false));
 		let other = sr25519::Pair::from_seed(&[4; 32]);
 		assert!(signs_as(&AccountId::from(other.public()), By::Sr(&other)), "unfrozen: classical works again");
+	});
+}
+
+#[test]
+fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
+	use frame_support::traits::fungible::InspectHold;
+	let held = |who: &AccountId| {
+		Balances::balance_on_hold(&RuntimeHoldReason::PqKeys(pallet_pq_keys::HoldReason::BindDeposit), who)
+	};
+	ext().execute_with(|| {
+		// Without the deposit's worth of free balance, binding fails and nothing is stored.
+		let poor = account(20);
+		let _ = Balances::make_free_balance_be(&poor, PqBindDeposit::get() / 2);
+		let (pk, proof) = proof_for(&poor, &PqKey::new(1));
+		assert!(PqKeys::bind_pq_key(RuntimeOrigin::signed(poor.clone()), pk, proof).is_err());
+		assert!(!PqKeys::is_bound(&poor));
+		assert_eq!(held(&poor), 0);
+
+		// Binding holds exactly the deposit.
+		let who = account(21);
+		fund(&who);
+		let free = Balances::free_balance(&who);
+		let (pk, proof) = proof_for(&who, &PqKey::new(1));
+		assert_ok!(PqKeys::bind_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof));
+		assert_eq!(held(&who), PqBindDeposit::get());
+		assert_eq!(Balances::free_balance(&who), free - PqBindDeposit::get());
+		System::assert_last_event(
+			pallet_pq_keys::Event::PqKeyBound { who: who.clone(), deposit: PqBindDeposit::get() }.into(),
+		);
+
+		// Rotation keeps the one deposit.
+		let (pk, proof) = proof_for(&who, &PqKey::new(2));
+		assert_ok!(PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof));
+		assert_eq!(held(&who), PqBindDeposit::get());
+
+		// Root recovery takes no deposit, even from an unfunded, unbound account.
+		let lost = account(22);
+		let (pk, proof) = proof_for(&lost, &PqKey::new(3));
+		assert_ok!(PqKeys::force_set_pq_key(RuntimeOrigin::root(), lost.clone(), pk, proof));
+		assert!(PqKeys::is_bound(&lost));
+		assert_eq!(held(&lost), 0);
 	});
 }
