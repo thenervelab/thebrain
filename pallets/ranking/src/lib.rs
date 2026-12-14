@@ -63,6 +63,15 @@ pub mod crypto {
 
 pub const PALLET_ID: PalletId = PalletId(*b"mrktplce");
 
+/// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
+/// some compute, so a block of these calls is bounded by weight as well as by length.
+pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
+	use frame_support::traits::Get;
+	T::DbWeight::get()
+		.reads_writes(4, 4)
+		.saturating_add(frame_support::weights::Weight::from_parts(25_000_000, 0))
+}
+
 #[frame_support::pallet]
 pub mod pallet {
 	use super::*;
@@ -250,14 +259,14 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(0)]
-		#[pallet::weight((0, Pays::No))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn update_rankings(
 			origin: OriginFor<T>,
 			weights: Vec<u16>,
 			all_nodes_ss58: Vec<Vec<u8>>,
 			node_ids: Vec<Vec<u8>>,
 			node_types: Vec<NodeType>,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
 			// Check if the node is registered
@@ -277,7 +286,7 @@ pub mod pallet {
 			Self::do_update_rankings(weights, all_nodes_ss58, node_ids, node_types)?;
 			log::info!("✅ Successfully updated rankings");
 			// Return a successful `DispatchResult`
-			Ok(())
+			Ok(Pays::No.into())
 		}
 
 		/// Claim all matured reserved rewards.

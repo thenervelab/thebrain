@@ -25,6 +25,8 @@ mod filters;
 pub mod frontier_evm;
 pub mod impls;
 pub mod migrations;
+#[cfg(test)]
+mod fee_free_tests;
 pub mod precompiles;
 pub mod signed_extensions;
 #[cfg(test)]
@@ -661,7 +663,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92027,
+	spec_version: 92028,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
