@@ -66,7 +66,7 @@ npm run report -- wss://rpc.hippius.network --json     # for dashboards and aler
 ```
 
 Read-only. It says whether the classical freeze is safe, and why not if it isn't. Ready needs all three:
-- **Every account that must keep working is bound:** sudo, council, session validators, validator node owners and their proxies, and the pallets' service and admin lists (marketplace, arion, compute-scoring, alpha-bridge, hippocampus, registration, metagraph). Each unbound one is listed with its role.
+- **Every account that must keep working is bound:** sudo, council, session validators, the owner of every registered node that isn't degraded (its node's off-chain worker signs reports with that key; `--all` lists them), validator proxies, and the pallets' service and admin lists (marketplace, arion, compute-scoring, alpha-bridge, hippocampus, registration, metagraph). Each unbound one is listed with its role.
 - **Bound accounts hold at least `--min-value` % of issuance** (default 99).
 - **At least `--min-active` % of active accounts are bound** (default 95). Active means it has sent a transaction and holds at least 1 UNIT.
 

@@ -1,11 +1,11 @@
 // Phase 9: post-quantum readiness report. Read-only; answers "is it safe to turn on the
 // classical freeze?" for a Hippius chain.
 //
-//   node report.mjs [ws-url] [--json] [--min-value <pct>] [--min-active <pct>]
+//   node report.mjs [ws-url] [--json] [--all] [--min-value <pct>] [--min-active <pct>]
 //
 // Ready means all three:
 // - every account that must keep working after the freeze is bound: sudo, council, session
-//   validators, validator nodes' owners and their proxies, and the pallets' service and admin
+//   validators, registered nodes' owners (their nodes sign reports), validator proxies, and the pallets' service and admin
 //   lists (marketplace, arion, compute-scoring, alpha-bridge, hippocampus, registration,
 //   metagraph);
 // - bound accounts hold at least --min-value % of the issuance (default 99);
@@ -23,6 +23,7 @@ const flag = (name, fallback) => {
 };
 const url = args.find((a) => a.startsWith('ws')) ?? 'ws://127.0.0.1:9944';
 const asJson = args.includes('--json');
+const listAll = args.includes('--all'); // list every unbound node owner, not just a count
 const MIN_VALUE_PCT = flag('--min-value', 99);
 const MIN_ACTIVE_PCT = flag('--min-active', 95);
 
@@ -83,12 +84,17 @@ const LISTS = [
 for (const [pallet, item, role] of LISTS) for (const who of await accountsIn(pallet, item)) addRole(who, role);
 for (const v of await api.query.session.validators()) addRole(v, 'session validator');
 
-// Validator nodes: their owners, and the proxies that sign for them (get_primary_account).
+// Registered nodes. A node's off-chain worker signs its reports (execution-unit
+// metricsDataUpdate / addHardwareInfo) with the owner account's key from the node keystore, so
+// every owner of a node that isn't degraded must be able to sign after the freeze. Validators
+// also sign through proxies (get_primary_account).
 if (api.query.registration?.coldkeyNodeRegistrationV2) {
   for (const [, info] of await entries(api.query.registration.coldkeyNodeRegistrationV2)) {
     const node = info.isSome ? info.unwrap() : null;
-    if (!node || node.nodeType.toString() !== 'Validator') continue;
-    addRole(node.owner, 'validator node owner');
+    if (!node || node.status.toString() === 'Degraded') continue;
+    const type = node.nodeType.toString();
+    addRole(node.owner, `${type} node owner (its node signs reports)`);
+    if (type !== 'Validator') continue;
     const [proxies] = await api.query.proxy.proxies(node.owner);
     for (const p of proxies) addRole(p.delegate, `proxy of validator owner ${node.owner.toString().slice(0, 8)}…`);
   }
@@ -153,7 +159,13 @@ if (asJson) {
   console.log(`Post-quantum readiness: ${c.url} spec ${c.specVersion} #${c.block}`);
   console.log(`PQ keys pallet: ${c.pqKeysPallet ? 'yes' : 'no'}   classical freeze: ${c.classicalFrozen ? 'ON' : 'off'}\n`);
   console.log(`Must keep working after the freeze: ${report.required.bound}/${report.required.total} bound`);
-  for (const a of unboundRequired) console.log(`  UNBOUND  ${a.address}  ${a.roles.join(', ')}`);
+  const nodeOnly = (a) => a.roles.every((r) => r.endsWith('node owner (its node signs reports)'));
+  for (const a of unboundRequired) if (listAll || !nodeOnly(a)) console.log(`  UNBOUND  ${a.address}  ${a.roles.join(', ')}`);
+  if (!listAll) {
+    const byType = {};
+    for (const a of unboundRequired.filter(nodeOnly)) for (const r of a.roles) byType[r] = (byType[r] || 0) + 1;
+    for (const [r, n] of Object.entries(byType)) console.log(`  UNBOUND  ${n} × ${r}  (--all lists them)`);
+  }
   console.log(`\nAccounts: ${accounts.toLocaleString('en-US')} total, ${bound.size.toLocaleString('en-US')} bound`);
   console.log(`Active (sent a transaction, >= 1 UNIT): ${activeBound}/${active} bound (${activePct}%)`);
   console.log(`Value: ${units(boundValue)} of ${units(issuance)} UNIT held by bound accounts (${valuePct}%)`);
