@@ -48,6 +48,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Measured 26.82 µs on the testnet validator. Storage: ClassicalFrozen (w:1).
 	fn set_classical_frozen() -> Weight {
 		Weight::from_parts(26_820_000, 0)
+			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 }
@@ -78,6 +79,7 @@ impl WeightInfo for () {
 	/// Measured 26.82 µs on the testnet validator. Storage: ClassicalFrozen (w:1).
 	fn set_classical_frozen() -> Weight {
 		Weight::from_parts(26_820_000, 0)
+			.saturating_add(RocksDbWeight::get().reads(2_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 }
