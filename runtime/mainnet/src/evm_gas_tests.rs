@@ -57,10 +57,10 @@ fn verify_precompiles_are_priced_from_measured_cost() {
 	use pallet_evm_precompile_verify_ecdsa_secp256r1_signature as r1;
 	use pallet_evm_precompile_verify_ecdsa_stark_signature as stark;
 
-	assert_eq!(k1::verify_gas::<Runtime>(0), 27_468);
-	assert_eq!(r1::verify_gas::<Runtime>(0), 129_705);
-	assert_eq!(stark::verify_gas::<Runtime>(0), 676_394);
-	assert_eq!(bls::verify_gas::<Runtime>(0), 2_560_749);
+	assert_eq!(k1::verify_gas::<Runtime>(0), 25_576);
+	assert_eq!(r1::verify_gas::<Runtime>(0), 163_000);
+	assert_eq!(stark::verify_gas::<Runtime>(0), 890_068);
+	assert_eq!(bls::verify_gas::<Runtime>(0), 2_748_748);
 	// Longer messages cost more where the scheme hashes or reduces them.
 	assert!(bls::verify_gas::<Runtime>(10_000) > bls::verify_gas::<Runtime>(0) + 100_000);
 

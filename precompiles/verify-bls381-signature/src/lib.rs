@@ -28,11 +28,12 @@ mod tests;
 
 
 /// Validator time for one verify, in picoseconds: BLS12-381 (snowbridge-milagro-bls 1.5.4) in Wasm (wasmtime 8.0.1, as the
-/// node runs it) measured at 10161.7 µs + 73.24 ns per message byte on a laptop, times 6.3,
-/// the largest validator/laptop ratio measured for Wasm signature checks (PQ Phase 0, #93).
-pub const VERIFY_BASE_PS: u64 = 64_018_710_000;
+/// node runs it) measured on the testnet validator (n=300, 2026-12-15) at 68718.7 µs for a
+/// 32-byte message. Per byte: 495.1 ns, the laptop rate (73.24 ns) times this scheme's validator/laptop ratio (6.76); the validator's
+/// own 32 B vs 4096 B difference is within its run-to-run noise for most schemes, so the larger rate is used.
+pub const VERIFY_BASE_PS: u64 = 68_718_700_000;
 /// Extra validator time per message byte, in picoseconds. See [`VERIFY_BASE_PS`].
-pub const VERIFY_PER_BYTE_PS: u64 = 461_410;
+pub const VERIFY_PER_BYTE_PS: u64 = 495_100;
 
 /// Gas for one verify of a `message_len`-byte message: the validator time converted at the
 /// runtime's `WeightPerGas`, rounded up. Charged before any work is done.

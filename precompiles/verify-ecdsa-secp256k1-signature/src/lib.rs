@@ -34,11 +34,12 @@ type ECDSASignatureBytes = ConstU32<65>;
 
 
 /// Validator time for one verify, in picoseconds: secp256k1 ECDSA (k256 0.13.4) in Wasm (wasmtime 8.0.1, as the
-/// node runs it) measured at 109.0 µs + 10.09 ns per message byte on a laptop, times 6.3,
-/// the largest validator/laptop ratio measured for Wasm signature checks (PQ Phase 0, #93).
-pub const VERIFY_BASE_PS: u64 = 686_700_000;
+/// node runs it) measured on the testnet validator (n=300, 2026-12-15) at 639.4 µs for a
+/// 32-byte message. Per byte: 59.3 ns, the laptop rate (10.09 ns) times this scheme's validator/laptop ratio (5.87); the validator's
+/// own 32 B vs 4096 B difference is within its run-to-run noise for most schemes, so the larger rate is used.
+pub const VERIFY_BASE_PS: u64 = 639_400_000;
 /// Extra validator time per message byte, in picoseconds. See [`VERIFY_BASE_PS`].
-pub const VERIFY_PER_BYTE_PS: u64 = 63_570;
+pub const VERIFY_PER_BYTE_PS: u64 = 59_300;
 
 /// Gas for one verify of a `message_len`-byte message: the validator time converted at the
 /// runtime's `WeightPerGas`, rounded up. Charged before any work is done.
