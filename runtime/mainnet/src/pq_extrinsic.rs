@@ -1,4 +1,4 @@
-//! SPIKE (Phase 0): the runtime's extrinsic type, so ML-DSA signs the full payload.
+//! The runtime's extrinsic type, so ML-DSA signs the full payload.
 //!
 //! A thin wrapper around Frontier's `fp_self_contained::UncheckedExtrinsic`. Encoding, metadata
 //! (`TypeInfo` is the inner type's) and every trait delegate to it, except `Checkable` for

@@ -1,6 +1,6 @@
-# hippius-pq (spike)
+# hippius-pq
 
-Command-line tool for post-quantum (ML-DSA-65) accounts using the bind-in-place design in #96. Phase 0/8 spike: it isn't production tooling yet.
+Command-line tool for post-quantum (ML-DSA-65) accounts using the bind-in-place design in #96. It's a developer and testing tool; operators normally use `tools/pq-js`.
 
 ```
 hippius-pq [--url http://127.0.0.1:9944] <command>

@@ -3,7 +3,7 @@ name = "hippius-pq-cli"
 version = "0.1.0"
 edition = "2021"
 authors = ["The Nerve Lab"]
-description = "SPIKE: bind ML-DSA-65 keys and send post-quantum signed transactions (Phase 0/8)"
+description = "Bind ML-DSA-65 keys and send post-quantum signed transactions on Hippius"
 
 [[bin]]
 name = "hippius-pq"

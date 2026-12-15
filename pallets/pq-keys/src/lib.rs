@@ -1,4 +1,4 @@
-//! SPIKE (Phase 0, not for production): bind an ML-DSA-65 public key to an existing account.
+//! Bind an ML-DSA-65 public key to an existing account (post-quantum accounts).
 //!
 //! "Bind in place": the account keeps its address, balances, stake and registrations. Binding
 //! stores the account's ML-DSA-65 public key once, so a post-quantum transaction carries only the

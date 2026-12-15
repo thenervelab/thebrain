@@ -1,6 +1,6 @@
 # Hippius post-quantum accounts: integration spec for wallets
 
-**Status: draft (on the spike branch, not yet on mainnet). Version 1.**
+**Status: draft, not yet on mainnet (thenervelab/thebrain #96). Version 1.**
 
 This is everything a wallet (browser extension, mobile, hardware) needs to sign for a Hippius account that has a post-quantum key bound. The reference code is `src/index.js` in this package (JavaScript, `@noble/post-quantum`) and `tools/pq-cli` (Rust, `fips204`). Both produce identical keys and signatures.
 

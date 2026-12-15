@@ -79,7 +79,7 @@ where
 		len: usize,
 	) -> Result<Self::Pre, TransactionValidityError> {
 		self.validate(who, call, info, len)?;
-		// SPIKE: a bound account can only sign with ML-DSA-65 (classical signatures fail), so a
+		// A bound account can only sign with ML-DSA-65 (classical signatures fail), so a
 		// bound signer means this extrinsic paid for an ML-DSA verification over up to `len`
 		// bytes. Count it against the block like any other weight. The fee isn't raised: the
 		// length fee on a ~3.4 KB signature already dwarfs this weight's fee.

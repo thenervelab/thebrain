@@ -1,4 +1,4 @@
-// SPIKE (Phase 8): post-quantum keys and a polkadot.js signer for Hippius accounts.
+// Post-quantum keys and a polkadot.js signer for Hippius accounts.
 //
 // - derivePqKey(suri)        ML-DSA-65 key from the same secret URI (mnemonic, //path, ///password)
 //                            that controls the sr25519 account, so users keep one backup.

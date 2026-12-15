@@ -1,4 +1,4 @@
-# @hippius/pq-signer (spike, Phase 8)
+# @hippius/pq-signer
 
 Post-quantum (ML-DSA-65) keys and a polkadot.js signer for Hippius accounts. Not published.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPIKE end-to-end test for bind-in-place PQ accounts on a local development chain.
+# End-to-end test for bind-in-place PQ accounts on a local development chain.
 #   1. start:  ./target/release/hippius --chain development --alice --auto-insert-keys --tmp --rpc-port 9944 --rpc-cors all --node-key 0000000000000000000000000000000000000000000000000000000000000001
 #   2. run:    tools/pq-cli/e2e.sh
 set -u

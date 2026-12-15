@@ -1,4 +1,4 @@
-//! SPIKE (Phase 0, not for production): the extrinsic signature type with a post-quantum variant.
+//! The extrinsic signature type, with a post-quantum variant.
 //!
 //! Variants 0-2 keep `MultiSignature`'s indices and encodings, so existing transactions, wallets
 //! and SDKs are unchanged. Variant 3 is an ML-DSA-65 signature checked against the key the signer

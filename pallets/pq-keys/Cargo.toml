@@ -3,7 +3,7 @@ name = "pallet-pq-keys"
 version = "0.1.0"
 edition = "2021"
 authors = ["The Nerve Lab"]
-description = "SPIKE: bind an ML-DSA-65 public key to an existing account (post-quantum migration, Phase 0)"
+description = "Bind an ML-DSA-65 public key to an existing account (Hippius post-quantum accounts)"
 
 [dependencies]
 codec = { workspace = true }

@@ -1,4 +1,4 @@
-//! SPIKE (Phase 0/8): command-line tool for post-quantum accounts on a Hippius node.
+//! Command-line tool for post-quantum accounts on a Hippius node.
 //!
 //! - `pq-key`      print the ML-DSA-65 public key for a PQ seed
 //! - `bind`        bind that key to an account (signed with the account's current sr25519 key)

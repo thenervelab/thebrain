@@ -2,7 +2,7 @@
   "name": "@hippius/pq-signer",
   "version": "0.1.0",
   "private": true,
-  "description": "SPIKE (Phase 8): post-quantum (ML-DSA-65) keys and a polkadot.js signer for Hippius accounts",
+  "description": "Post-quantum (ML-DSA-65) keys and a polkadot.js signer for Hippius accounts",
   "type": "module",
   "main": "src/index.js",
   "scripts": {

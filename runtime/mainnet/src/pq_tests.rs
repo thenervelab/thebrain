@@ -1,4 +1,4 @@
-//! SPIKE: end-to-end "bind in place" check with real ML-DSA-65 keys and real extrinsics.
+//! Post-quantum accounts end to end: real ML-DSA-65 keys and real extrinsics.
 
 use crate::pq_signature::ExtrinsicSignature;
 use crate::*;
@@ -467,7 +467,7 @@ fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 // `create_transaction` signs with `CheckMetadataHash` enabled, which needs the metadata hash that
 // release builds embed. Native test builds don't have it, so these tests run only when one is
 // given at compile time:
-//   RUNTIME_METADATA_HASH=0x$(printf '11%.0s' {1..32}) cargo test -p hippius-mainnet-runtime --lib pq_spike
+//   RUNTIME_METADATA_HASH=0x$(printf '11%.0s' {1..32}) cargo test -p hippius-mainnet-runtime --lib pq_tests
 
 #[cfg(test)]
 const METADATA_HASH_SET: bool = option_env!("RUNTIME_METADATA_HASH").is_some();
