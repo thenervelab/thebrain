@@ -1,0 +1,25 @@
+pragma solidity ^0.8.0;
+
+/// @dev The MlDsa65 contract's address.
+address constant ML_DSA_65_ADDRESS = 0x0000000000000000000000000000000000000827;
+
+/**
+ * @title Verify ML-DSA-65 (FIPS 204) post-quantum signatures.
+ * @dev Costs about 20,500 gas per call plus 1 gas per 2.4 bytes of message.
+ */
+interface IMlDsa65 {
+    /**
+     * @dev Verify an ML-DSA-65 signature.
+     * @param public_key The 1952-byte public key.
+     * @param signature The 3309-byte signature.
+     * @param message The signed message (the whole message, not a hash of it).
+     * @param context The FIPS 204 context string, at most 255 bytes (empty for none).
+     * @return True if the signature is valid. Malformed keys or signatures return false.
+     */
+    function verify(
+        bytes calldata public_key,
+        bytes calldata signature,
+        bytes calldata message,
+        bytes calldata context
+    ) external view returns (bool);
+}

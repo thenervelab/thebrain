@@ -573,3 +573,23 @@ mod ocw {
 	}
 }
 
+
+/// Phase 6: the ML-DSA-65 verify precompile is live at 0x…0827 and charges the
+/// measured verify cost at this runtime's gas price for weight.
+#[test]
+fn mldsa65_precompile_is_registered_and_priced() {
+	use pallet_evm::{IsPrecompileResult, PrecompileSet};
+	use pallet_evm_precompile_verify_mldsa65_signature::verify_gas;
+	sp_io::TestExternalities::default().execute_with(|| {
+		let set = precompiles::HipiusPrecompiles::<Runtime>::new();
+		let at = |n: u64| set.is_precompile(sp_core::H160::from_low_u64_be(n), u64::MAX);
+		assert!(matches!(at(2087), IsPrecompileResult::Answer { is_precompile: true, .. }));
+		assert!(matches!(at(2088), IsPrecompileResult::Answer { is_precompile: false, .. }));
+
+		// 511.6 µs / 25,000 ps per gas, rounded up.
+		assert_eq!(verify_gas::<Runtime>(0), 20_464);
+		// A worst-case verify still fits many times in a block's EVM gas.
+		let block_gas = frontier_evm::BlockGasLimit::get().low_u64();
+		assert!(verify_gas::<Runtime>(100_000) < block_gas / 100);
+	});
+}
