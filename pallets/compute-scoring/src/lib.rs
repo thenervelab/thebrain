@@ -107,6 +107,26 @@ pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode
     }
 }
 
+/// FIPS 204 context for an audit-VM ML-DSA-65 signature over a
+/// canonical `ServedDeliveryAggregate` body (#99).
+pub const PQ_AUDIT_AGGREGATE_CONTEXT: &[u8] = b"hippius/pq/audit-aggregate/v1";
+/// FIPS 204 context for a KBS ML-DSA-65 signature over a canonical
+/// `LiveAttestation` body (#99).
+pub const PQ_LIVE_ATTESTATION_CONTEXT: &[u8] = b"hippius/pq/live-attestation/v1";
+
+/// The signature an attestation was submitted with. Ed25519 keeps the
+/// original calls working; ML-DSA-65 is the post-quantum path (#99).
+enum AttestationSig<'a> {
+    Ed25519([u8; 64]),
+    MlDsa65(&'a [u8]),
+}
+
+/// Key id of an ML-DSA-65 KBS key: what `signer_pubkey` carries in the
+/// live-attestation view and body, which have room for 32 bytes only.
+pub fn pq_kbs_key_id(public: &[u8]) -> [u8; 32] {
+    sp_io::hashing::sha2_256(public)
+}
+
 #[frame_support::pallet]
 pub mod pallet {
     use super::*;
@@ -1114,6 +1134,23 @@ pub mod pallet {
     pub type KbsAttestationPubkeys<T: Config> =
         StorageValue<_, BoundedVec<[u8; 32], T::MaxKbsAttestationPubkeys>, ValueQuery>;
 
+    /// ML-DSA-65 audit-VM public key for each node (#99). A node holds
+    /// this or an [`AuditVmPubkeyByNode`] Ed25519 key, never both:
+    /// each setter clears the other. While this is set, only
+    /// [`Pallet::submit_audit_stats_pq`] is accepted for the node.
+    #[pallet::storage]
+    pub type AuditVmPqPubkeyByNode<T> =
+        StorageMap<_, Blake2_128Concat, [u8; 32], pallet_pq_keys::PqPublicKey, OptionQuery>;
+
+    /// ML-DSA-65 KBS L0 public keys by key id ([`crate::pq_kbs_key_id`]),
+    /// #99. The key id also sits in [`KbsAttestationPubkeys`], so the
+    /// allowlist and its cap cover both schemes; removing the id there
+    /// removes the key here. A key id listed here is accepted only by
+    /// [`Pallet::submit_live_attestation_pq`].
+    #[pallet::storage]
+    pub type KbsPqAttestationPubkeys<T> =
+        StorageMap<_, Blake2_128Concat, [u8; 32], pallet_pq_keys::PqPublicKey, OptionQuery>;
+
     /// Per-VM replay-chain state + uptime probe — see
     /// [`LiveAttestationRecord`]. Key is the Blake2_128Concat hash
     /// of the `vm_id` bytes (NOT the raw `vm_id`, which is
@@ -1627,6 +1664,12 @@ pub mod pallet {
             node_id: [u8; 32],
             pubkey: [u8; 32],
         },
+        /// Admin set an ML-DSA-65 audit-VM key for a node (#99).
+        /// `key_id` is `sha2_256` of the public key.
+        AuditVmPqPubkeySet {
+            node_id: [u8; 32],
+            key_id: [u8; 32],
+        },
 
         // --- PR-I4 vali_submit_epoch_close ---
         /// A node's `MinerStatus` changed. Emitted **only on
@@ -1676,6 +1719,11 @@ pub mod pallet {
         /// [`KbsAttestationPubkeys`] allowlist by admin.
         KbsAttestationPubkeyRemoved {
             pubkey: [u8; 32],
+        },
+        /// An ML-DSA-65 KBS L0 key was allowlisted (#99). `key_id`
+        /// is the entry added to [`KbsAttestationPubkeys`].
+        KbsPqAttestationPubkeyAdded {
+            key_id: [u8; 32],
         },
         /// A KBS-signed live attestation was accepted for a tenant
         /// CVM. `body_hash` is the SHA-256 of the canonical CBOR
@@ -1965,6 +2013,20 @@ pub mod pallet {
         /// The allowlist is full at the configured
         /// `T::MaxKbsAttestationPubkeys` bound.
         KbsAttestationPubkeysFull,
+
+        // --- #99 post-quantum attestation keys ---
+        /// The node's audit-VM key is ML-DSA-65; use
+        /// `submit_audit_stats_pq`.
+        AuditVmRequiresPqSignature,
+        /// The node has no ML-DSA-65 audit-VM key.
+        AuditVmPqPubkeyNotRegistered,
+        /// The KBS key is ML-DSA-65; use `submit_live_attestation_pq`.
+        LiveAttestationRequiresPqSignature,
+        /// `view.signer_pubkey` is allowlisted but not as an ML-DSA-65
+        /// key id.
+        LiveAttestationKbsNotPostQuantum,
+        /// Not a 1952-byte ML-DSA-65 public key.
+        InvalidPqPublicKey,
 
         // --- PR-1 stake ---
         /// `set_alpha_per_usd` was called with a zero price.
@@ -2483,10 +2545,299 @@ pub mod pallet {
                 .encode()
         }
 
+        /// Post-quantum (#99): stays Ed25519 because `node_id` is the node's network
+        /// identity key. The owner's extrinsic signature (ML-DSA-65 once bound)
+        /// authorises the call.
         fn verify_node_sig(node_id: [u8; 32], message: &[u8], sig: [u8; 64]) -> bool {
             let pk = ed25519::Public::from_raw(node_id);
             let sig = ed25519::Signature::from_raw(sig);
             sig.verify(message, &pk)
+        }
+
+        /// Shared body of [`Pallet::submit_audit_stats`] and
+        /// [`Pallet::submit_audit_stats_pq`]: every check is the same,
+        /// only the signature scheme differs. The caller has already
+        /// checked the origin.
+        fn do_submit_audit_stats(
+            view: AggregateView<T::MaxValidatorIdLen, T::MaxFamilyIdLen, T::MaxAuditVmKeyIdLen>,
+            body: BoundedVec<u8, T::MaxAggregateBody>,
+            sig: AttestationSig<'_>,
+        ) -> DispatchResultWithPostInfo {
+            // (1) Wire-shape sanity.
+            ensure!(!body.is_empty(), Error::<T>::EmptyAggregateBody);
+            ensure!(
+                view.interval_end >= view.interval_start,
+                Error::<T>::AggregateIntervalInverted
+            );
+
+            // (1b) PR-I5: gate on the registration layer. An
+            //      unregistered `node_id` cannot push aggregates
+            //      onto the on-chain chain — caught BEFORE the
+            //      expensive Ed25519 verify so a flood of bogus
+            //      node_ids can't burn weight on signature work.
+            ensure!(
+                T::Registration::is_node_registered(&view.node_id),
+                Error::<T>::NodeNotRegistered
+            );
+
+            // (2) §23 replay-domain checks against on-chain state.
+            ensure!(
+                view.chain_genesis == T::ComputeChainGenesis::get(),
+                Error::<T>::AggregateChainGenesisMismatch
+            );
+            ensure!(
+                view.pallet_instance == T::ComputePalletInstance::get(),
+                Error::<T>::AggregatePalletInstanceMismatch
+            );
+            ensure!(
+                view.epoch == CurrentEpoch::<T>::get(),
+                Error::<T>::AggregateEpochMismatch
+            );
+            let now_unix = <T::NowUnix as frame_support::traits::UnixTime>::now().as_secs();
+            ensure!(view.expiry > now_unix, Error::<T>::AggregateExpired);
+            let prev = LastAggregateHashByNode::<T>::get(view.node_id).unwrap_or([0u8; 32]);
+            ensure!(
+                view.prev_aggregate_hash == prev,
+                Error::<T>::AggregatePrevHashMismatch
+            );
+
+            // (3) BIND the view to the body. The signature below is
+            // over `body`; every gate above and every value
+            // committed below reads `view`. Nothing else ties the two
+            // together, so without this step one honestly-signed body
+            // could be submitted under arbitrary `view` fields
+            // (review finding, thebrain#49). The audit-VM signs the
+            // canonical-CBOR `ServedDeliveryAggregate`, which this
+            // pallet can RECOMPUTE from the view — so the bind is a
+            // single byte-equality, not a field-by-field walk.
+            //
+            // `served_units` is deliberately NOT part of the signed
+            // aggregate (it has no field in `ServedDeliveryAggregate`)
+            // — it stays a submitter claim carried on the event only,
+            // never committed to storage. See the `AggregateView`
+            // field doc.
+            let expected_body = hippius_types::audit_vm::ServedDeliveryAggregate {
+                chain_genesis: &view.chain_genesis,
+                pallet_instance: &view.pallet_instance,
+                validator_id: view.validator_id.as_slice(),
+                family_id: view.family_id.as_slice(),
+                node_id: &view.node_id,
+                audit_vm_key_id: view.audit_vm_key_id.as_slice(),
+                epoch: view.epoch,
+                challenge_nonce: &view.challenge_nonce,
+                interval_start: view.interval_start,
+                interval_end: view.interval_end,
+                map_root: &view.map_root,
+                totals_root: &view.totals_root,
+                prev_aggregate_hash: &view.prev_aggregate_hash,
+                expiry: view.expiry,
+            }
+            .canonical()
+            .map_err(|_| Error::<T>::AggregateBodyViewMismatch)?;
+            ensure!(
+                expected_body.as_slice() == body.as_slice(),
+                Error::<T>::AggregateBodyViewMismatch
+            );
+
+            // (4) Signature verification — now provably over the same
+            // facts the view carries. A node holds either an Ed25519 or
+            // an ML-DSA-65 audit-VM key, never both, and must use it.
+            let verified = match sig {
+                AttestationSig::Ed25519(sig) => {
+                    let Some(pubkey_bytes) = AuditVmPubkeyByNode::<T>::get(view.node_id) else {
+                        ensure!(
+                            !AuditVmPqPubkeyByNode::<T>::contains_key(view.node_id),
+                            Error::<T>::AuditVmRequiresPqSignature
+                        );
+                        return Err(Error::<T>::AuditVmPubkeyNotRegistered.into());
+                    };
+                    let public = ed25519::Public::from_raw(pubkey_bytes);
+                    ed25519::Signature::from_raw(sig).verify(body.as_slice(), &public)
+                }
+                AttestationSig::MlDsa65(sig) => {
+                    let public = AuditVmPqPubkeyByNode::<T>::get(view.node_id)
+                        .ok_or(Error::<T>::AuditVmPqPubkeyNotRegistered)?;
+                    pallet_pq_keys::verify_ml_dsa_65(&public, sig, body.as_slice(), PQ_AUDIT_AGGREGATE_CONTEXT)
+                }
+            };
+            ensure!(verified, Error::<T>::InvalidAggregateSignature);
+
+            // (4) SHA-256-chain the body. §23 / hippius-types use
+            //     SHA-256 throughout; using `T::Hashing`
+            //     (typically BlakeTwo256) would diverge from the
+            //     off-chain audit-VM and break chain continuity.
+            let body_hash_bytes = sp_io::hashing::sha2_256(body.as_slice());
+            LastAggregateHashByNode::<T>::insert(view.node_id, body_hash_bytes);
+
+            Self::deposit_event(Event::AuditStatsSubmitted {
+                node_id: view.node_id,
+                epoch: view.epoch,
+                served_units: view.served_units,
+                body_hash: body_hash_bytes,
+            });
+            Ok(Pays::No.into())
+        }
+
+        /// Shared body of [`Pallet::submit_live_attestation`] and
+        /// [`Pallet::submit_live_attestation_pq`]; see
+        /// [`Pallet::do_submit_audit_stats`].
+        fn do_submit_live_attestation(
+            view: LiveAttestationView<T::MaxVmIdLen>,
+            body_bytes: BoundedVec<u8, T::MaxLiveAttestationBody>,
+            sig: AttestationSig<'_>,
+        ) -> DispatchResultWithPostInfo {
+            // (1) Wire-shape sanity.
+            ensure!(
+                !body_bytes.is_empty(),
+                Error::<T>::EmptyLiveAttestationBody
+            );
+            ensure!(
+                view.verified_at_unix >= view.observed_at_unix,
+                Error::<T>::LiveAttestationWindowInverted
+            );
+
+            // (2) Registration gate — caught BEFORE the expensive
+            // Ed25519 verify so a flood of bogus node_ids can't burn
+            // weight on signature work. Mirrors `submit_audit_stats`
+            // PR-I5 discipline.
+            ensure!(
+                T::Registration::is_node_registered(&view.node_id),
+                Error::<T>::NodeNotRegistered
+            );
+
+            // (3) Replay-domain checks against on-chain state.
+            ensure!(
+                view.chain_genesis == T::ComputeChainGenesis::get(),
+                Error::<T>::LiveAttestationChainGenesisMismatch
+            );
+            ensure!(
+                view.pallet_instance == T::ComputePalletInstance::get(),
+                Error::<T>::LiveAttestationPalletInstanceMismatch
+            );
+            ensure!(
+                view.epoch == CurrentEpoch::<T>::get(),
+                Error::<T>::LiveAttestationEpochMismatch
+            );
+            let now_unix = <T::NowUnix as frame_support::traits::UnixTime>::now().as_secs();
+            ensure!(
+                view.expiry_unix > now_unix,
+                Error::<T>::LiveAttestationExpired
+            );
+
+            // (4) Per-VM replay chain. The vm_id is hashed to a
+            // fixed-size key — Blake2_128Concat matches the
+            // storage key derivation so we don't depend on Substrate
+            // internals for the hash.
+            let vm_id_hash = sp_io::hashing::blake2_256(view.vm_id.as_slice());
+            let (expected_seq, expected_prev) = match LastLiveAttestation::<T>::get(vm_id_hash) {
+                Some(rec) => (rec.attestation_seq.saturating_add(1), rec.body_hash),
+                None => (1u64, [0u8; 32]),
+            };
+            ensure!(
+                view.attestation_seq == expected_seq,
+                Error::<T>::LiveAttestationSeqMismatch
+            );
+            ensure!(
+                view.prev_attestation_hash == expected_prev,
+                Error::<T>::LiveAttestationPrevHashMismatch
+            );
+
+            // (5) KBS L0 signer allowlist.
+            ensure!(
+                KbsAttestationPubkeys::<T>::get()
+                    .iter()
+                    .any(|p| p == &view.signer_pubkey),
+                Error::<T>::LiveAttestationKbsNotAllowed
+            );
+
+            // (6) BIND the view to the body. The signature in (7) is
+            // over `body_bytes`; every gate above and every value
+            // committed in (9) reads `view`. Nothing else ties the
+            // two together, so without this step ONE honestly-KBS-
+            // signed body could be replayed indefinitely — bump
+            // `view.attestation_seq`, set `view.prev_attestation_hash`
+            // to the last stored hash, point `view.vm_id` /
+            // `view.node_id` anywhere — and `LiveAttestationCount`
+            // (the number uptime reward scales off) inflates freely
+            // (review finding, thebrain#49).
+            //
+            // Unlike the audit aggregate, the body carries MORE
+            // fields than the view (measurement, report digests), so
+            // it cannot be recomputed here — decode it (canonical-
+            // CBOR, `decode` also runs `validate()`) and compare
+            // every field this call acts on.
+            let body =
+                hippius_types::live_attestation::LiveAttestation::decode(body_bytes.as_slice())
+                    .map_err(|_| Error::<T>::MalformedLiveAttestationBody)?;
+            ensure!(
+                body.chain_genesis == view.chain_genesis
+                    && body.pallet_instance == view.pallet_instance
+                    && body.vm_id.as_bytes() == view.vm_id.as_slice()
+                    && body.node_id == view.node_id
+                    && body.attestation_seq == view.attestation_seq
+                    && body.epoch == view.epoch
+                    && body.observed_at_unix == view.observed_at_unix
+                    && body.verified_at_unix == view.verified_at_unix
+                    && body.prev_attestation_hash == view.prev_attestation_hash
+                    && body.expiry_unix == view.expiry_unix
+                    && body.signer_pubkey == view.signer_pubkey,
+                Error::<T>::LiveAttestationBodyViewMismatch
+            );
+
+            // (7) Ed25519 verify the body bytes against the
+            // signer's pubkey carried in the view — which (5) proved
+            // is allowlisted and (6) proved is the SAME key the body
+            // itself names.
+            //
+            // An ML-DSA-65 KBS key is allowlisted under its key id
+            // (`sha2_256(public key)`), so `signer_pubkey` is that id
+            // and the key itself comes from `KbsPqAttestationPubkeys`.
+            // Such an id must never verify as an Ed25519 point.
+            let verified = match sig {
+                AttestationSig::Ed25519(sig) => {
+                    ensure!(
+                        !KbsPqAttestationPubkeys::<T>::contains_key(view.signer_pubkey),
+                        Error::<T>::LiveAttestationRequiresPqSignature
+                    );
+                    let public = ed25519::Public::from_raw(view.signer_pubkey);
+                    ed25519::Signature::from_raw(sig).verify(body_bytes.as_slice(), &public)
+                }
+                AttestationSig::MlDsa65(sig) => {
+                    let public = KbsPqAttestationPubkeys::<T>::get(view.signer_pubkey)
+                        .ok_or(Error::<T>::LiveAttestationKbsNotPostQuantum)?;
+                    pallet_pq_keys::verify_ml_dsa_65(&public, sig, body_bytes.as_slice(), PQ_LIVE_ATTESTATION_CONTEXT)
+                }
+            };
+            ensure!(verified, Error::<T>::InvalidLiveAttestationSignature);
+
+            // (8) SHA-256-chain the body. Same hash function as
+            // `submit_audit_stats` so the off-chain prev-hash
+            // accounting on the KBS side stays byte-identical.
+            let body_hash_bytes = sp_io::hashing::sha2_256(body_bytes.as_slice());
+
+            // (9) Commit state.
+            LastLiveAttestation::<T>::insert(
+                vm_id_hash,
+                LiveAttestationRecord {
+                    node_id: view.node_id,
+                    attestation_seq: view.attestation_seq,
+                    body_hash: body_hash_bytes,
+                    epoch: view.epoch,
+                    observed_at_unix: view.observed_at_unix,
+                },
+            );
+            LiveAttestationCount::<T>::mutate(view.epoch, vm_id_hash, |c| {
+                *c = c.saturating_add(1);
+            });
+
+            Self::deposit_event(Event::LiveAttestationSubmitted {
+                vm_id_hash,
+                node_id: view.node_id,
+                epoch: view.epoch,
+                attestation_seq: view.attestation_seq,
+                body_hash: body_hash_bytes,
+            });
+            Ok(Pays::No.into())
         }
 
         /// Reset family-level registration state when the family
@@ -2936,108 +3287,7 @@ pub mod pallet {
             signed: SignedAggregateWire<T::MaxAggregateBody>,
         ) -> DispatchResultWithPostInfo {
             Self::ensure_vali_submitter(origin)?;
-
-            // (1) Wire-shape sanity.
-            ensure!(!signed.body.is_empty(), Error::<T>::EmptyAggregateBody);
-            ensure!(
-                view.interval_end >= view.interval_start,
-                Error::<T>::AggregateIntervalInverted
-            );
-
-            // (1b) PR-I5: gate on the registration layer. An
-            //      unregistered `node_id` cannot push aggregates
-            //      onto the on-chain chain — caught BEFORE the
-            //      expensive Ed25519 verify so a flood of bogus
-            //      node_ids can't burn weight on signature work.
-            ensure!(
-                T::Registration::is_node_registered(&view.node_id),
-                Error::<T>::NodeNotRegistered
-            );
-
-            // (2) §23 replay-domain checks against on-chain state.
-            ensure!(
-                view.chain_genesis == T::ComputeChainGenesis::get(),
-                Error::<T>::AggregateChainGenesisMismatch
-            );
-            ensure!(
-                view.pallet_instance == T::ComputePalletInstance::get(),
-                Error::<T>::AggregatePalletInstanceMismatch
-            );
-            ensure!(
-                view.epoch == CurrentEpoch::<T>::get(),
-                Error::<T>::AggregateEpochMismatch
-            );
-            let now_unix = <T::NowUnix as frame_support::traits::UnixTime>::now().as_secs();
-            ensure!(view.expiry > now_unix, Error::<T>::AggregateExpired);
-            let prev = LastAggregateHashByNode::<T>::get(view.node_id).unwrap_or([0u8; 32]);
-            ensure!(
-                view.prev_aggregate_hash == prev,
-                Error::<T>::AggregatePrevHashMismatch
-            );
-
-            // (3) BIND the view to the body. The signature below is
-            // over `signed.body`; every gate above and every value
-            // committed below reads `view`. Nothing else ties the two
-            // together, so without this step one honestly-signed body
-            // could be submitted under arbitrary `view` fields
-            // (review finding, thebrain#49). The audit-VM signs the
-            // canonical-CBOR `ServedDeliveryAggregate`, which this
-            // pallet can RECOMPUTE from the view — so the bind is a
-            // single byte-equality, not a field-by-field walk.
-            //
-            // `served_units` is deliberately NOT part of the signed
-            // aggregate (it has no field in `ServedDeliveryAggregate`)
-            // — it stays a submitter claim carried on the event only,
-            // never committed to storage. See the `AggregateView`
-            // field doc.
-            let expected_body = hippius_types::audit_vm::ServedDeliveryAggregate {
-                chain_genesis: &view.chain_genesis,
-                pallet_instance: &view.pallet_instance,
-                validator_id: view.validator_id.as_slice(),
-                family_id: view.family_id.as_slice(),
-                node_id: &view.node_id,
-                audit_vm_key_id: view.audit_vm_key_id.as_slice(),
-                epoch: view.epoch,
-                challenge_nonce: &view.challenge_nonce,
-                interval_start: view.interval_start,
-                interval_end: view.interval_end,
-                map_root: &view.map_root,
-                totals_root: &view.totals_root,
-                prev_aggregate_hash: &view.prev_aggregate_hash,
-                expiry: view.expiry,
-            }
-            .canonical()
-            .map_err(|_| Error::<T>::AggregateBodyViewMismatch)?;
-            ensure!(
-                expected_body.as_slice() == signed.body.as_slice(),
-                Error::<T>::AggregateBodyViewMismatch
-            );
-
-            // (4) Ed25519 verification — now provably over the same
-            // facts the view carries.
-            let pubkey_bytes = AuditVmPubkeyByNode::<T>::get(view.node_id)
-                .ok_or(Error::<T>::AuditVmPubkeyNotRegistered)?;
-            let public = ed25519::Public::from_raw(pubkey_bytes);
-            let sig = ed25519::Signature::from_raw(signed.sig);
-            ensure!(
-                sig.verify(signed.body.as_slice(), &public),
-                Error::<T>::InvalidAggregateSignature
-            );
-
-            // (4) SHA-256-chain the body. §23 / hippius-types use
-            //     SHA-256 throughout; using `T::Hashing`
-            //     (typically BlakeTwo256) would diverge from the
-            //     off-chain audit-VM and break chain continuity.
-            let body_hash_bytes = sp_io::hashing::sha2_256(signed.body.as_slice());
-            LastAggregateHashByNode::<T>::insert(view.node_id, body_hash_bytes);
-
-            Self::deposit_event(Event::AuditStatsSubmitted {
-                node_id: view.node_id,
-                epoch: view.epoch,
-                served_units: view.served_units,
-                body_hash: body_hash_bytes,
-            });
-            Ok(Pays::No.into())
+            Self::do_submit_audit_stats(view, signed.body, AttestationSig::Ed25519(signed.sig))
         }
 
         /// Admin placeholder: bind an Ed25519 audit-VM public key
@@ -3052,8 +3302,55 @@ pub mod pallet {
         ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             AuditVmPubkeyByNode::<T>::insert(node_id, pubkey);
+            // One key per node: setting Ed25519 replaces an ML-DSA key.
+            AuditVmPqPubkeyByNode::<T>::remove(node_id);
             Self::deposit_event(Event::AuditVmPubkeySet { node_id, pubkey });
             Ok(Pays::No.into())
+        }
+
+        /// Set an ML-DSA-65 audit-VM public key for `node_id` (#99),
+        /// replacing any Ed25519 key. From then on the node's aggregates
+        /// must come through [`Pallet::submit_audit_stats_pq`].
+        #[pallet::call_index(57)]
+        #[pallet::weight((
+            <T as pallet::Config>::WeightInfo::set_audit_vm_pubkey()
+                .saturating_add(T::DbWeight::get().writes(1)),
+            Pays::Yes
+        ))]
+        pub fn set_audit_vm_pq_pubkey(
+            origin: OriginFor<T>,
+            node_id: [u8; 32],
+            pubkey: pallet_pq_keys::PqPublicKey,
+        ) -> DispatchResultWithPostInfo {
+            T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
+            ensure!(
+                pubkey.len() == pallet_pq_keys::PqPublicKey::bound(),
+                Error::<T>::InvalidPqPublicKey
+            );
+            let key_id = crate::pq_kbs_key_id(&pubkey);
+            AuditVmPqPubkeyByNode::<T>::insert(node_id, pubkey);
+            AuditVmPubkeyByNode::<T>::remove(node_id);
+            Self::deposit_event(Event::AuditVmPqPubkeySet { node_id, key_id });
+            Ok(Pays::No.into())
+        }
+
+        /// [`Pallet::submit_audit_stats`] with an ML-DSA-65 audit-VM
+        /// signature (#99): context [`crate::PQ_AUDIT_AGGREGATE_CONTEXT`]
+        /// over the same canonical body.
+        #[pallet::call_index(58)]
+        #[pallet::weight((
+            <T as pallet::Config>::WeightInfo::submit_audit_stats()
+                .saturating_add(pallet_pq_keys::pq_verify_weight::<T>(body.len())),
+            Pays::Yes
+        ))]
+        pub fn submit_audit_stats_pq(
+            origin: OriginFor<T>,
+            view: AggregateView<T::MaxValidatorIdLen, T::MaxFamilyIdLen, T::MaxAuditVmKeyIdLen>,
+            body: BoundedVec<u8, T::MaxAggregateBody>,
+            sig: pallet_pq_keys::PqSignature,
+        ) -> DispatchResultWithPostInfo {
+            Self::ensure_vali_submitter(origin)?;
+            Self::do_submit_audit_stats(view, body, AttestationSig::MlDsa65(&sig))
         }
 
         // --- #322 live attestation -----------------------------------------
@@ -3102,7 +3399,44 @@ pub mod pallet {
                 allowlist.swap_remove(pos);
                 Ok(())
             })?;
+            // Also drops an ML-DSA-65 key listed under this key id (#99).
+            KbsPqAttestationPubkeys::<T>::remove(pubkey);
             Self::deposit_event(Event::KbsAttestationPubkeyRemoved { pubkey });
+            Ok(Pays::No.into())
+        }
+
+        /// Allowlist an ML-DSA-65 KBS L0 key (#99). It is listed in
+        /// [`KbsAttestationPubkeys`] under its key id
+        /// ([`crate::pq_kbs_key_id`]), which the KBS puts in
+        /// `signer_pubkey`. Remove it with
+        /// [`Pallet::remove_kbs_attestation_pubkey`] and the key id.
+        #[pallet::call_index(59)]
+        #[pallet::weight((
+            <T as pallet::Config>::WeightInfo::set_kbs_attestation_pubkey()
+                .saturating_add(T::DbWeight::get().writes(1)),
+            Pays::Yes
+        ))]
+        pub fn add_kbs_pq_attestation_pubkey(
+            origin: OriginFor<T>,
+            pubkey: pallet_pq_keys::PqPublicKey,
+        ) -> DispatchResultWithPostInfo {
+            T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
+            ensure!(
+                pubkey.len() == pallet_pq_keys::PqPublicKey::bound(),
+                Error::<T>::InvalidPqPublicKey
+            );
+            let key_id = crate::pq_kbs_key_id(&pubkey);
+            KbsAttestationPubkeys::<T>::try_mutate(|allowlist| -> DispatchResult {
+                if allowlist.iter().any(|p| p == &key_id) {
+                    return Err(Error::<T>::KbsAttestationPubkeyAlreadyAllowed.into());
+                }
+                allowlist
+                    .try_push(key_id)
+                    .map_err(|_| Error::<T>::KbsAttestationPubkeysFull)?;
+                Ok(())
+            })?;
+            KbsPqAttestationPubkeys::<T>::insert(key_id, pubkey);
+            Self::deposit_event(Event::KbsPqAttestationPubkeyAdded { key_id });
             Ok(Pays::No.into())
         }
 
@@ -3148,144 +3482,27 @@ pub mod pallet {
             signed: SignedLiveAttestationWire<T::MaxLiveAttestationBody>,
         ) -> DispatchResultWithPostInfo {
             Self::ensure_vali_submitter(origin)?;
+            Self::do_submit_live_attestation(view, signed.body, AttestationSig::Ed25519(signed.sig))
+        }
 
-            // (1) Wire-shape sanity.
-            ensure!(
-                !signed.body.is_empty(),
-                Error::<T>::EmptyLiveAttestationBody
-            );
-            ensure!(
-                view.verified_at_unix >= view.observed_at_unix,
-                Error::<T>::LiveAttestationWindowInverted
-            );
-
-            // (2) Registration gate — caught BEFORE the expensive
-            // Ed25519 verify so a flood of bogus node_ids can't burn
-            // weight on signature work. Mirrors `submit_audit_stats`
-            // PR-I5 discipline.
-            ensure!(
-                T::Registration::is_node_registered(&view.node_id),
-                Error::<T>::NodeNotRegistered
-            );
-
-            // (3) Replay-domain checks against on-chain state.
-            ensure!(
-                view.chain_genesis == T::ComputeChainGenesis::get(),
-                Error::<T>::LiveAttestationChainGenesisMismatch
-            );
-            ensure!(
-                view.pallet_instance == T::ComputePalletInstance::get(),
-                Error::<T>::LiveAttestationPalletInstanceMismatch
-            );
-            ensure!(
-                view.epoch == CurrentEpoch::<T>::get(),
-                Error::<T>::LiveAttestationEpochMismatch
-            );
-            let now_unix = <T::NowUnix as frame_support::traits::UnixTime>::now().as_secs();
-            ensure!(
-                view.expiry_unix > now_unix,
-                Error::<T>::LiveAttestationExpired
-            );
-
-            // (4) Per-VM replay chain. The vm_id is hashed to a
-            // fixed-size key — Blake2_128Concat matches the
-            // storage key derivation so we don't depend on Substrate
-            // internals for the hash.
-            let vm_id_hash = sp_io::hashing::blake2_256(view.vm_id.as_slice());
-            let (expected_seq, expected_prev) = match LastLiveAttestation::<T>::get(vm_id_hash) {
-                Some(rec) => (rec.attestation_seq.saturating_add(1), rec.body_hash),
-                None => (1u64, [0u8; 32]),
-            };
-            ensure!(
-                view.attestation_seq == expected_seq,
-                Error::<T>::LiveAttestationSeqMismatch
-            );
-            ensure!(
-                view.prev_attestation_hash == expected_prev,
-                Error::<T>::LiveAttestationPrevHashMismatch
-            );
-
-            // (5) KBS L0 signer allowlist.
-            ensure!(
-                KbsAttestationPubkeys::<T>::get()
-                    .iter()
-                    .any(|p| p == &view.signer_pubkey),
-                Error::<T>::LiveAttestationKbsNotAllowed
-            );
-
-            // (6) BIND the view to the body. The signature in (7) is
-            // over `signed.body`; every gate above and every value
-            // committed in (9) reads `view`. Nothing else ties the
-            // two together, so without this step ONE honestly-KBS-
-            // signed body could be replayed indefinitely — bump
-            // `view.attestation_seq`, set `view.prev_attestation_hash`
-            // to the last stored hash, point `view.vm_id` /
-            // `view.node_id` anywhere — and `LiveAttestationCount`
-            // (the number uptime reward scales off) inflates freely
-            // (review finding, thebrain#49).
-            //
-            // Unlike the audit aggregate, the body carries MORE
-            // fields than the view (measurement, report digests), so
-            // it cannot be recomputed here — decode it (canonical-
-            // CBOR, `decode` also runs `validate()`) and compare
-            // every field this call acts on.
-            let body =
-                hippius_types::live_attestation::LiveAttestation::decode(signed.body.as_slice())
-                    .map_err(|_| Error::<T>::MalformedLiveAttestationBody)?;
-            ensure!(
-                body.chain_genesis == view.chain_genesis
-                    && body.pallet_instance == view.pallet_instance
-                    && body.vm_id.as_bytes() == view.vm_id.as_slice()
-                    && body.node_id == view.node_id
-                    && body.attestation_seq == view.attestation_seq
-                    && body.epoch == view.epoch
-                    && body.observed_at_unix == view.observed_at_unix
-                    && body.verified_at_unix == view.verified_at_unix
-                    && body.prev_attestation_hash == view.prev_attestation_hash
-                    && body.expiry_unix == view.expiry_unix
-                    && body.signer_pubkey == view.signer_pubkey,
-                Error::<T>::LiveAttestationBodyViewMismatch
-            );
-
-            // (7) Ed25519 verify the body bytes against the
-            // signer's pubkey carried in the view — which (5) proved
-            // is allowlisted and (6) proved is the SAME key the body
-            // itself names.
-            let public = ed25519::Public::from_raw(view.signer_pubkey);
-            let sig = ed25519::Signature::from_raw(signed.sig);
-            ensure!(
-                sig.verify(signed.body.as_slice(), &public),
-                Error::<T>::InvalidLiveAttestationSignature
-            );
-
-            // (8) SHA-256-chain the body. Same hash function as
-            // `submit_audit_stats` so the off-chain prev-hash
-            // accounting on the KBS side stays byte-identical.
-            let body_hash_bytes = sp_io::hashing::sha2_256(signed.body.as_slice());
-
-            // (9) Commit state.
-            LastLiveAttestation::<T>::insert(
-                vm_id_hash,
-                LiveAttestationRecord {
-                    node_id: view.node_id,
-                    attestation_seq: view.attestation_seq,
-                    body_hash: body_hash_bytes,
-                    epoch: view.epoch,
-                    observed_at_unix: view.observed_at_unix,
-                },
-            );
-            LiveAttestationCount::<T>::mutate(view.epoch, vm_id_hash, |c| {
-                *c = c.saturating_add(1);
-            });
-
-            Self::deposit_event(Event::LiveAttestationSubmitted {
-                vm_id_hash,
-                node_id: view.node_id,
-                epoch: view.epoch,
-                attestation_seq: view.attestation_seq,
-                body_hash: body_hash_bytes,
-            });
-            Ok(Pays::No.into())
+        /// [`Pallet::submit_live_attestation`] with an ML-DSA-65 KBS
+        /// signature (#99): context [`crate::PQ_LIVE_ATTESTATION_CONTEXT`]
+        /// over the same canonical body, whose `signer_pubkey` is the
+        /// KBS key id.
+        #[pallet::call_index(60)]
+        #[pallet::weight((
+            <T as pallet::Config>::WeightInfo::submit_live_attestation()
+                .saturating_add(pallet_pq_keys::pq_verify_weight::<T>(body.len())),
+            Pays::Yes
+        ))]
+        pub fn submit_live_attestation_pq(
+            origin: OriginFor<T>,
+            view: LiveAttestationView<T::MaxVmIdLen>,
+            body: BoundedVec<u8, T::MaxLiveAttestationBody>,
+            sig: pallet_pq_keys::PqSignature,
+        ) -> DispatchResultWithPostInfo {
+            Self::ensure_vali_submitter(origin)?;
+            Self::do_submit_live_attestation(view, body, AttestationSig::MlDsa65(&sig))
         }
 
         // --- PR-I4 vali_submit_epoch_close --------------------------------

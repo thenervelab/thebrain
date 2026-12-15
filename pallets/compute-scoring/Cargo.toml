@@ -49,6 +49,8 @@ hippius-types = { path = "../../hippius-types", default-features = false }
 pallet-registration = { workspace = true, default-features = false }
 pallet-utils = { workspace = true, default-features = false }
 pallet-proxy = { workspace = true, default-features = false }
+# ML-DSA-65 verify + its weight for the post-quantum attestation calls (#99).
+pallet-pq-keys = { workspace = true, default-features = false }
 
 [dev-dependencies]
 # PR-I3 mock runtime + tests for `submit_audit_stats`. `sp-io` is now
@@ -63,6 +65,8 @@ sp-runtime = { workspace = true, features = ["std"] }
 # std-feature build (default) for the `aggregate_view_fields_match_hippius_types`
 # cross-reference test.
 hippius-types = { path = "../../hippius-types" }
+# Signs test attestations for the ML-DSA-65 calls.
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
 
 [features]
 default = ["std"]
@@ -80,6 +84,7 @@ std = [
     "pallet-registration/std",
     "pallet-utils/std",
     "pallet-proxy/std",
+    "pallet-pq-keys/std",
 ]
 try-runtime = ["frame-support/try-runtime", "frame-system/try-runtime"]
 runtime-benchmarks = [

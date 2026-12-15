@@ -560,6 +560,9 @@ pub mod pallet {
 			ensure!(!UsedChallenges::<T>::contains_key(ch_hash), Error::<T>::ChallengeReused);
 
 			// --- Verify the libp2p signature (ed25519 now; extend later if needed) ---
+			// Post-quantum (#99): stays Ed25519 while libp2p has no post-quantum peer
+			// identities. `who == owner` above means the owner's extrinsic signature
+			// (ML-DSA-65 once bound) authorises the registration.
 			ensure!(matches!(main_key_type, Libp2pKeyType::Ed25519), Error::<T>::InvalidKeyType);
 
 			// Verify signatures

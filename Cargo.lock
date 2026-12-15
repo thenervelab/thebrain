@@ -8333,11 +8333,13 @@ dependencies = [
 name = "pallet-compute-scoring"
 version = "0.0.1"
 dependencies = [
+ "fips204",
  "frame-benchmarking 37.0.0",
  "frame-support 37.1.0",
  "frame-system 37.1.0",
  "hippius-types",
  "pallet-balances 38.0.1",
+ "pallet-pq-keys",
  "pallet-proxy 37.0.0",
  "pallet-registration",
  "pallet-timestamp 36.0.1",
