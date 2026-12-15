@@ -84,6 +84,11 @@ mod benchmarks {
 
 	#[benchmark]
 	fn set_classical_frozen() {
+		// The freeze needs the Root key bound (its two reads are the costly path).
+		if let Some(root_key) = T::RootKey::get() {
+			PqKeyOf::<T>::insert(&root_key, key_and_proof::<T>(3, &root_key).0);
+		}
+
 		#[extrinsic_call]
 		_(RawOrigin::Root, true);
 

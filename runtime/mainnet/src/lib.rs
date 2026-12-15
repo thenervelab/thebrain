@@ -2387,6 +2387,18 @@ impl pallet_pq_keys::Config for Runtime {
 	type Currency = Balances;
 	type BindDeposit = PqBindDeposit;
 	type AuthorityId = pallet_execution_unit::crypto::TestAuthId;
+	type RootKey = SudoKeyOf;
+}
+
+/// The Sudo key: the account Root acts through.
+pub struct SudoKeyOf;
+impl Get<Option<AccountId>> for SudoKeyOf {
+	fn get() -> Option<AccountId> {
+		// `pallet_sudo::Key` is not public in stable2407; read it by its storage key.
+		use frame_support::traits::PalletInfoAccess;
+		let key = frame_support::storage::storage_prefix(Sudo::name().as_bytes(), b"Key");
+		frame_support::storage::unhashed::get::<AccountId>(&key)
+	}
 }
 
 construct_runtime!(

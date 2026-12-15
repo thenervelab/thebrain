@@ -6,10 +6,12 @@
 //! sign with the account's PQ key instead.
 //!
 //! How the node gets the PQ key, with no new key to manage: it derives it from each keystore
-//! account's secret URI exactly as wallets do ([`pq_seed_from_suri`], WALLET-SPEC.md), and writes
-//! the 32-byte key-generation seed into its own offchain storage (PERSISTENT kind: node-local,
-//! never on chain, readable only by offchain workers and the node's unsafe RPC). The runtime's
-//! `create_transaction` reads it back when the signer is bound ([`Pallet::ocw_signature`]).
+//! account's secret URI exactly as wallets do ([`pq_seed_from_suri`], WALLET-SPEC.md). The seed
+//! goes into the node's offchain storage (PERSISTENT kind: node-local, never on chain) only
+//! wrapped ([`node_seed_entry`]): the unsafe `offchain_localStorageGet` RPC can read that
+//! storage, so it holds the seed XOR a pad that only a keystore key (type `hipq`, derived from
+//! the seed) can produce, and no RPC can read keystore secrets or sign with them. The runtime's
+//! `create_transaction` unwraps it when the signer is bound ([`Pallet::ocw_signature`]).
 //!
 //! With `--pq-auto-bind`, the node also binds each unbound keystore account it holds a seed for
 //! ([`Pallet::ocw_auto_bind`]), so operators don't have to do anything.
@@ -39,6 +41,42 @@ pub const AUTO_BIND_RETRY: u32 = 100;
 
 pub fn seed_key(account: &[u8]) -> Vec<u8> {
 	[SEED_PREFIX, account].concat()
+}
+
+/// Key type of the node's seed-wrapping key (ecdsa), kept in the node keystore.
+pub const WRAP_KEY_TYPE: sp_core::crypto::KeyTypeId = sp_core::crypto::KeyTypeId(*b"hipq");
+/// Stored seed: the wrapping key's public key (33 bytes) ‖ seed XOR pad (32 bytes).
+const WRAPPED_LEN: usize = 33 + 32;
+
+/// What the wrapping key signs (prehashed) for `account`. ECDSA signing is deterministic
+/// (RFC 6979), so the signature, hashed, is a fixed pad only the keystore key can reproduce.
+pub fn wrap_message(account: &[u8]) -> [u8; 32] {
+	sp_io::hashing::blake2_256(&[b"hippius/pq/seed-wrap/v1".as_slice(), account].concat())
+}
+
+fn xor_pad(signature: &[u8], data: &[u8; 32]) -> [u8; 32] {
+	let pad = sp_io::hashing::blake2_256(signature);
+	core::array::from_fn(|i| data[i] ^ pad[i])
+}
+
+/// What the node writes for `account`'s PQ `seed`: the wrapping key's secret URI (for the
+/// keystore, type [`WRAP_KEY_TYPE`]) and public key, and the offchain-storage value.
+#[cfg(feature = "std")]
+pub struct NodeSeedEntry {
+	pub wrap_suri: String,
+	pub wrap_public: sp_core::ecdsa::Public,
+	pub value: Vec<u8>,
+}
+
+#[cfg(feature = "std")]
+pub fn node_seed_entry(seed: &[u8; 32], account: &[u8]) -> NodeSeedEntry {
+	use sp_core::{ecdsa, Pair as _};
+	let secret = sp_io::hashing::blake2_256(&[b"hippius/pq/seed-wrap-key/v1".as_slice(), seed].concat());
+	let pair = ecdsa::Pair::from_seed(&secret);
+	let signature = pair.sign_prehashed(&wrap_message(account));
+	let mut value = AsRef::<[u8]>::as_ref(&pair.public()).to_vec();
+	value.extend_from_slice(&xor_pad(signature.as_ref(), seed));
+	NodeSeedEntry { wrap_suri: format!("0x{}", hex::encode(secret)), wrap_public: pair.public(), value }
 }
 
 /// The ML-DSA-65 public key for a key-generation seed (FIPS 204 KeyGen_internal).
@@ -91,10 +129,17 @@ pub enum OcwSignature {
 }
 
 impl<T: Config> Pallet<T> {
-	/// Offchain workers only: the node-local PQ seed for `who`, if the node wrote one.
+	/// Offchain workers only: the node-local PQ seed for `who`, if the node wrote one,
+	/// unwrapped with the node's keystore key (see [`node_seed_entry`]).
 	pub fn local_seed(who: &T::AccountId) -> Option<[u8; 32]> {
-		sp_io::offchain::local_storage_get(StorageKind::PERSISTENT, &seed_key(&who.encode()))
-			.and_then(|v| v.try_into().ok())
+		let account = who.encode();
+		let value = sp_io::offchain::local_storage_get(StorageKind::PERSISTENT, &seed_key(&account))?;
+		if value.len() != WRAPPED_LEN {
+			return None;
+		}
+		let public = sp_core::ecdsa::Public::from_raw(value[..33].try_into().ok()?);
+		let signature = sp_io::crypto::ecdsa_sign_prehashed(WRAP_KEY_TYPE, &public, &wrap_message(&account))?;
+		Some(xor_pad(signature.as_ref(), &value[33..].try_into().ok()?))
 	}
 
 	/// Offchain workers only: how to sign a transaction for `who` whose PQ signing payload is
@@ -191,6 +236,24 @@ mod tests {
 			assert_eq!(hex::encode(pq_seed_from_suri(&suri).unwrap()), seed, "{suri}");
 		}
 		assert!(pq_seed_from_suri("not a mnemonic").is_err());
+	}
+
+	#[test]
+	fn the_stored_seed_is_wrapped_and_the_keystore_key_unwraps_it() {
+		use sp_keystore::{testing::MemoryKeystore, Keystore};
+		let seed = pq_seed_from_suri("//Bob").unwrap();
+		let account = [5u8; 32];
+		let entry = node_seed_entry(&seed, &account);
+		assert_eq!(entry.value.len(), WRAPPED_LEN);
+		assert_ne!(&entry.value[33..], &seed[..], "the seed is not stored in the clear");
+
+		let keystore = MemoryKeystore::new();
+		keystore.insert(WRAP_KEY_TYPE, &entry.wrap_suri, entry.wrap_public.as_ref()).unwrap();
+		let signature = keystore
+			.ecdsa_sign_prehashed(WRAP_KEY_TYPE, &entry.wrap_public, &wrap_message(&account))
+			.unwrap()
+			.unwrap();
+		assert_eq!(xor_pad(signature.as_ref(), &entry.value[33..].try_into().unwrap()), seed);
 	}
 
 	#[test]

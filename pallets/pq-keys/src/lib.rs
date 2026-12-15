@@ -85,6 +85,10 @@ pub mod pallet {
 		type BindDeposit: Get<BalanceOf<Self>>;
 		/// The node keystore key type offchain workers sign with (`hips`); used by auto-bind.
 		type AuthorityId: frame_system::offchain::AppCrypto<Self::Public, Self::Signature>;
+		/// The account Root acts through (the Sudo key), if any. The classical freeze can't
+		/// be switched on while it is unbound: its classical signatures would then be refused
+		/// and nobody could lift the freeze.
+		type RootKey: Get<Option<Self::AccountId>>;
 	}
 
 	#[pallet::hooks]
@@ -131,6 +135,8 @@ pub mod pallet {
 		InvalidProof,
 		/// The account has no ML-DSA-65 key to rotate.
 		NotBound,
+		/// The freeze needs the Root key (see [`Config::RootKey`]) to have a bound key first.
+		RootKeyNotBound,
 	}
 
 	#[pallet::call]
@@ -189,6 +195,11 @@ pub mod pallet {
 		#[pallet::weight(<T as Config>::WeightInfo::set_classical_frozen())]
 		pub fn set_classical_frozen(origin: OriginFor<T>, frozen: bool) -> DispatchResult {
 			ensure_root(origin)?;
+			if frozen {
+				if let Some(root_key) = T::RootKey::get() {
+					ensure!(Self::is_bound(&root_key), Error::<T>::RootKeyNotBound);
+				}
+			}
 			ClassicalFrozen::<T>::put(frozen);
 			Self::deposit_event(Event::ClassicalFrozenSet { frozen });
 			Ok(())
