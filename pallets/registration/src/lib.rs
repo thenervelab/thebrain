@@ -1231,7 +1231,14 @@ pub mod pallet {
 				let (proxies, _) = pallet_proxy::Pallet::<T>::proxies(&node_info.owner);
 
 				for p in proxies.iter() {
-					if &p.delegate == proxy {
+					// Skip a delegate the runtime's PQ rule refuses for this owner (see
+					// `pallet_proxy::DelegateCheck`): it must not act as a bound account.
+					if &p.delegate == proxy
+						&& <<T as pallet_proxy::Config>::DelegateCheck as pallet_proxy::DelegateCheck<T::AccountId>>::can_act_for(
+							proxy,
+							&node_info.owner,
+						)
+					{
 						main_account = Some(node_info.owner.clone());
 						break;
 					}

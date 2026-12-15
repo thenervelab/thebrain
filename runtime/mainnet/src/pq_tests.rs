@@ -4,7 +4,7 @@ use crate::pq_signature::ExtrinsicSignature;
 use crate::*;
 use fips204::ml_dsa_65;
 use fips204::traits::{KeyGen, SerDes, Signer};
-use frame_support::{assert_ok, traits::Currency};
+use frame_support::{assert_noop, assert_ok, traits::Currency};
 use parity_scale_codec::Encode;
 use sp_core::{sr25519, Pair};
 use sp_runtime::{
@@ -422,6 +422,63 @@ fn classical_freeze_rejects_classical_signatures_for_everyone_and_is_reversible(
 }
 
 #[test]
+fn the_freeze_needs_the_sudo_key_bound_first() {
+	ext().execute_with(|| {
+		let (_, sudo) = alice();
+		assert_ok!(Sudo::set_key(RuntimeOrigin::root(), sudo.clone().into()));
+		assert_eq!(SudoKeyOf::get(), Some(sudo.clone()));
+		assert_noop!(
+			PqKeys::set_classical_frozen(RuntimeOrigin::root(), true),
+			pallet_pq_keys::Error::<Runtime>::RootKeyNotBound
+		);
+		bind(&sudo, &PqKey::new(5));
+		assert_ok!(PqKeys::set_classical_frozen(RuntimeOrigin::root(), true));
+	});
+}
+
+#[test]
+fn pallets_dont_treat_an_unbound_proxy_as_a_bound_owner() {
+	use pallet_registration::{ColdkeyNodeInfoLite, NodeType, Status};
+	ext().execute_with(|| {
+		let owner = AccountId::from([40; 32]);
+		let delegate = AccountId::from([41; 32]);
+		let node_id = owner.encode();
+		pallet_registration::ColdkeyNodeRegistrationV2::<Runtime>::insert(
+			&node_id,
+			Some(ColdkeyNodeInfoLite {
+				node_id: node_id.clone(),
+				node_type: NodeType::Validator,
+				status: Status::Online,
+				registered_at: 1,
+				owner: owner.clone(),
+			}),
+		);
+		pallet_proxy::Proxies::<Runtime>::mutate(&owner, |(defs, _)| {
+			defs.try_push(pallet_proxy::ProxyDefinition {
+				delegate: delegate.clone(),
+				proxy_type: ProxyType::Any,
+				delay: 0,
+			})
+			.unwrap()
+		});
+		let primary = |who: &AccountId| {
+			(
+				pallet_registration::Pallet::<Runtime>::get_primary_account(who).unwrap(),
+				pallet_arion::Pallet::<Runtime>::get_primary_account(who).unwrap(),
+			)
+		};
+		let acts_for_owner = (Some(owner.clone()), Some(owner.clone()));
+
+		assert_eq!(primary(&delegate), acts_for_owner, "unbound owner: the proxy acts for it");
+		bind(&owner, &PqKey::new(6));
+		assert_ne!(primary(&delegate).0, Some(owner.clone()), "bound owner, unbound proxy");
+		assert_ne!(primary(&delegate).1, Some(owner.clone()));
+		bind(&delegate, &PqKey::new(7));
+		assert_eq!(primary(&delegate), acts_for_owner, "both bound: the proxy acts for it again");
+	});
+}
+
+#[test]
 fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 	use frame_support::traits::fungible::InspectHold;
 	let held = |who: &AccountId| {
@@ -475,7 +532,7 @@ const METADATA_HASH_SET: bool = option_env!("RUNTIME_METADATA_HASH").is_some();
 mod ocw {
 	use super::*;
 	use frame_system::offchain::CreateSignedTransaction;
-	use pallet_pq_keys::ocw::{pq_seed_from_suri, public_from_seed, seed_key};
+	use pallet_pq_keys::ocw::{node_seed_entry, pq_seed_from_suri, public_from_seed, seed_key, WRAP_KEY_TYPE};
 	use sp_core::offchain::{testing::TestOffchainExt, OffchainDbExt, OffchainWorkerExt, StorageKind};
 	use sp_keystore::{testing::MemoryKeystore, Keystore, KeystoreExt};
 
@@ -494,10 +551,14 @@ mod ocw {
 		(ext, AccountId::from(public), public)
 	}
 
-	/// What the node writes for `suri` (crate::pq_keys in the node).
+	/// What the node writes for `suri` (crate::pq_keys in the node): the wrapped seed in
+	/// offchain storage and the wrapping key in the keystore.
 	fn node_writes_seed(who: &AccountId, suri: &str) {
 		let seed = pq_seed_from_suri(suri).unwrap();
-		sp_io::offchain::local_storage_set(StorageKind::PERSISTENT, &seed_key(who.as_ref()), &seed);
+		let entry = node_seed_entry(&seed, who.as_ref());
+		sp_io::offchain::local_storage_set(StorageKind::PERSISTENT, &seed_key(who.as_ref()), &entry.value);
+		let public = sp_io::crypto::ecdsa_generate(WRAP_KEY_TYPE, Some(entry.wrap_suri.into_bytes()));
+		assert_eq!(public, entry.wrap_public);
 	}
 
 	/// An offchain worker submitting a transfer as `public`, as pallets do through `Signer`.

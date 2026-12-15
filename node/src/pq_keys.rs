@@ -5,10 +5,11 @@
 //! (`pallet_pq_keys::ocw`). The node derives each account's PQ key from the secret URI stored in
 //! its keystore file, the same derivation wallets use, so operators have nothing new to back up or
 //! insert. It writes the 32-byte seed into the node's offchain storage (PERSISTENT: node-local,
-//! never on chain). It rescans every minute, so keys inserted at runtime
-//! (`author_insertKey`) are picked up.
+//! never on chain) wrapped, with the wrapping key in the keystore (type `hipq`), because the unsafe
+//! `offchain_localStorageGet` RPC can read offchain storage (`pallet_pq_keys::ocw::node_seed_entry`).
+//! It rescans every minute, so keys inserted at runtime (`author_insertKey`) are picked up.
 
-use pallet_pq_keys::ocw::{pq_seed_from_suri, seed_key, AUTO_BIND_KEY};
+use pallet_pq_keys::ocw::{node_seed_entry, pq_seed_from_suri, seed_key, AUTO_BIND_KEY, WRAP_KEY_TYPE};
 use sp_core::{
 	crypto::{AccountId32, Ss58Codec},
 	offchain::{OffchainStorage, STORAGE_PREFIX},
@@ -58,10 +59,33 @@ fn sync<S: OffchainStorage>(keystore: &PathBuf, db: &mut S) {
 			log::warn!(target: "pq-keys", "{account}: can't derive a PQ key from the keystore entry");
 			continue;
 		};
+		let entry = node_seed_entry(&seed, &public);
+		if let Err(e) = write_wrap_key(keystore, &entry) {
+			log::warn!(target: "pq-keys", "{account}: can't store the PQ wrapping key in the keystore: {e}");
+			continue;
+		}
 		let key = seed_key(&public);
-		if db.get(STORAGE_PREFIX, &key).as_deref() != Some(&seed[..]) {
-			db.set(STORAGE_PREFIX, &key, &seed);
+		if db.get(STORAGE_PREFIX, &key).as_deref() != Some(&entry.value[..]) {
+			db.set(STORAGE_PREFIX, &key, &entry.value);
 			log::info!(target: "pq-keys", "{account}: PQ key ready for offchain workers");
 		}
 	}
+}
+
+/// Adds the seed-wrapping key to the file keystore, the way `author_insertKey` stores a key:
+/// file name hex(key type) ‖ hex(public key), content the secret URI as a JSON string.
+fn write_wrap_key(keystore: &PathBuf, entry: &pallet_pq_keys::ocw::NodeSeedEntry) -> std::io::Result<()> {
+	use std::io::Write;
+	let name = format!("{}{}", hex::encode(WRAP_KEY_TYPE.0), hex::encode(entry.wrap_public.as_ref() as &[u8]));
+	let path = keystore.join(name);
+	if path.exists() {
+		return Ok(());
+	}
+	let mut options = std::fs::OpenOptions::new();
+	options.write(true).create_new(true);
+	#[cfg(unix)]
+	std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+	let mut file = options.open(&path)?;
+	file.write_all(serde_json::to_string(&entry.wrap_suri).expect("a string serializes; qed").as_bytes())?;
+	file.sync_all()
 }
