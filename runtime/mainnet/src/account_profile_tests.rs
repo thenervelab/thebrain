@@ -193,6 +193,75 @@ fn set_account_profile_stores_only_the_signed_node_id() {
 }
 
 #[test]
+fn set_account_profile_accepts_a_raw_node_id() {
+	ext().execute_with(|| {
+		let user = acc(9);
+		register(&user, NodeType::StorageMiner);
+		let node = ed25519::Pair::from_seed(&[3u8; 32]);
+		let (ch, sig, pk) = profile_challenge(&user, &node);
+		let node_hex = hex::encode(&pk).into_bytes();
+		assert_ok!(Profile::set_account_profile(
+			signed(&user),
+			pk.clone(),
+			b"bb".to_vec(),
+			ch,
+			sig,
+			pk.clone(),
+			node_hex
+		));
+		assert_eq!(Profile::account_profiles(&user).unwrap().node_id, pk);
+	});
+}
+
+fn add_proxy(real: &AccountId, delegate: &AccountId, proxy_type: ProxyType, delay: BlockNumber) {
+	pallet_proxy::Proxies::<Runtime>::mutate(real, |(defs, _)| {
+		defs.try_push(pallet_proxy::ProxyDefinition {
+			delegate: delegate.clone(),
+			proxy_type,
+			delay,
+		})
+		.unwrap()
+	});
+}
+
+#[test]
+fn only_an_unrestricted_immediate_proxy_acts_for_a_trusted_validator() {
+	ext().execute_with(|| {
+		let v = trusted();
+		register(&v, NodeType::Validator);
+		let (any, filtered, delayed) = (acc(20), acc(21), acc(22));
+		add_proxy(&v, &any, ProxyType::Any, 0);
+		add_proxy(&v, &filtered, ProxyType::NonTransfer, 0);
+		add_proxy(&v, &delayed, ProxyType::Any, 10);
+		let user = acc(9);
+
+		for p in [&filtered, &delayed] {
+			assert_noop!(
+				Profile::set_data_public_key(signed(p), user.clone(), b"ab".to_vec()),
+				Error::<Runtime>::NotAuthorized
+			);
+		}
+		assert_ok!(Profile::set_data_public_key(signed(&any), user.clone(), b"ab".to_vec()));
+	});
+}
+
+#[test]
+fn a_validator_can_still_name_itself() {
+	ext().execute_with(|| {
+		let v = acc(7);
+		register(&v, NodeType::Validator);
+		assert_ok!(Profile::set_username(signed(&v), v.clone(), b"val7".to_vec()));
+		// But not as a storage miner.
+		let m = acc(8);
+		register(&m, NodeType::StorageMiner);
+		assert_noop!(
+			Profile::set_username(signed(&m), m.clone(), b"m8".to_vec()),
+			Error::<Runtime>::InvalidNodeType
+		);
+	});
+}
+
+#[test]
 fn set_account_profile_caps_the_key() {
 	ext().execute_with(|| {
 		let user = acc(9);

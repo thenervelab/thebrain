@@ -261,7 +261,12 @@ pub mod pallet {
 			account: T::AccountId,
 			username: Vec<u8>,
 		) -> DispatchResultWithPostInfo {
-			let pays = Self::ensure_key_admin(origin)?;
+			// A Validator node owner (or its proxy) may name itself, as before, e.g. through
+			// the EVM precompile. Naming any other account takes a key admin.
+			let pays = match ensure_signed(origin.clone()) {
+				Ok(who) if who == account => Self::ensure_validator_node(&who)?,
+				_ => Self::ensure_key_admin(origin)?,
+			};
 
 			// Convert the username to lowercase
 			let lower_username = Self::to_lowercase(username.clone());
@@ -428,9 +433,10 @@ pub mod pallet {
 			}
 			ensure!(!UsedChallenges::<T>::contains_key(ch_hash), Error::<T>::ChallengeReused);
 			ensure!(public_key == node_id_bytes, Error::<T>::InvalidSignature);
-			// The stored node id must be the one the signature covers.
+			// The stored node id must name the key the signature covers, as raw bytes or hex.
 			ensure!(
-				Self::hex_to_bytes(&node_id).map_or(false, |b| b == node_id_bytes),
+				node_id == node_id_bytes
+					|| Self::hex_to_bytes(&node_id).map_or(false, |b| b == node_id_bytes),
 				Error::<T>::NodeIdMismatch
 			);
 			// Verify the signature
@@ -467,7 +473,9 @@ pub mod pallet {
 				.unwrap_or_else(|| who.clone());
 			ensure!(
 				pallet_utils::is_trusted_validator(&who)
-					|| pallet_utils::is_trusted_validator(&main_account),
+					|| (who != main_account
+						&& pallet_utils::is_trusted_validator(&main_account)
+						&& Self::is_unrestricted_proxy(&main_account, &who)),
 				Error::<T>::NotAuthorized
 			);
 			let node_info =
@@ -522,6 +530,30 @@ pub mod pallet {
 
 		fn blake256(data: &[u8]) -> H256 {
 			H256::from(sp_io::hashing::blake2_256(data))
+		}
+
+		/// `who` (or the main account it is a proxy of) owns a registered Validator node.
+		fn ensure_validator_node(who: &T::AccountId) -> Result<Pays, DispatchError> {
+			let main_account = pallet_arion::Pallet::<T>::get_primary_account(who)?
+				.unwrap_or_else(|| who.clone());
+			let node_info =
+				pallet_registration::Pallet::<T>::get_registered_node_for_owner(&main_account)
+					.ok_or(Error::<T>::NodeNotRegistered)?;
+			ensure!(
+				node_info.node_type == pallet_registration::NodeType::Validator,
+				Error::<T>::InvalidNodeType
+			);
+			Ok(crate::validator_fee(who, &main_account))
+		}
+
+		/// Whether `delegate` holds an `Any` (unrestricted) proxy of `real` with no
+		/// announcement delay. Only such a proxy acts with a trusted validator's authority here;
+		/// a filtered or delayed proxy does not.
+		fn is_unrestricted_proxy(real: &T::AccountId, delegate: &T::AccountId) -> bool {
+			use pallet_registration::ProxyTypeCompat;
+			pallet_proxy::Pallet::<T>::proxies(real).0.iter().any(|d| {
+				&d.delegate == delegate && d.proxy_type.is_any() && d.delay == Default::default()
+			})
 		}
 
 		fn hex_to_bytes(hex: &[u8]) -> Result<Vec<u8>, Error<T>> {
