@@ -19,6 +19,13 @@ pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode
 }
 
 
+/// Largest encryption key the pallet stores, in bytes, as submitted (raw or hex). Leaves room for
+/// a hex-encoded hybrid post-quantum key (X25519 + ML-KEM-768 is 1216 bytes raw, 2432 as hex).
+pub const MAX_ENCRYPTION_KEY_LEN: usize = 4096;
+
+/// Largest node id the pallet stores, in bytes, as submitted (raw or hex).
+pub const MAX_NODE_ID_LEN: usize = 256;
+
 /// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
 /// some compute, so a block of these calls is bounded by weight as well as by length.
 pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
@@ -142,6 +149,12 @@ pub mod pallet {
 		PublicKeyMismatch,
 		/// Node ID mismatch
 		NodeIdMismatch,
+		/// Only Root or a trusted validator may set keys, usernames or profiles for an account.
+		NotAuthorized,
+		/// The encryption key is empty or longer than [`crate::MAX_ENCRYPTION_KEY_LEN`].
+		InvalidEncryptionKeyLength,
+		/// The node id is empty or longer than [`crate::MAX_NODE_ID_LEN`].
+		InvalidNodeIdLength,
 	}
 
 	// Challenge struct for account profile operations
@@ -248,25 +261,7 @@ pub mod pallet {
 			account: T::AccountId,
 			username: Vec<u8>,
 		) -> DispatchResultWithPostInfo {
-			let who = ensure_signed(origin)?;
-
-			let main_account =
-				if let Some(primary) = pallet_arion::Pallet::<T>::get_primary_account(&who)? {
-					primary
-				} else {
-					who.clone()
-				};
-
-			// Check if the node is registered
-			let node_info =
-				pallet_registration::Pallet::<T>::get_registered_node_for_owner(&main_account)
-					.ok_or(Error::<T>::NodeNotRegistered)?;
-
-			// Verify the node type is Validator
-			ensure!(
-				node_info.node_type == pallet_registration::NodeType::Validator,
-				Error::<T>::InvalidNodeType
-			);
+			let pays = Self::ensure_key_admin(origin)?;
 
 			// Convert the username to lowercase
 			let lower_username = Self::to_lowercase(username.clone());
@@ -286,7 +281,7 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::UsernameSet(account, username));
-			Ok(crate::validator_fee(&who, &main_account).into())
+			Ok(pays.into())
 		}
 
 		/// Set the Data Public Key for an account
@@ -297,25 +292,7 @@ pub mod pallet {
 			account: T::AccountId,
 			key: Vec<u8>,
 		) -> DispatchResultWithPostInfo {
-			let who = ensure_signed(origin)?;
-
-			let main_account =
-				if let Some(primary) = pallet_arion::Pallet::<T>::get_primary_account(&who)? {
-					primary
-				} else {
-					who.clone()
-				};
-
-			// Check if the node is registered
-			let node_info =
-				pallet_registration::Pallet::<T>::get_registered_node_for_owner(&main_account)
-					.ok_or(Error::<T>::NodeNotRegistered)?;
-
-			// Verify the node type is Validator
-			ensure!(
-				node_info.node_type == pallet_registration::NodeType::Validator,
-				Error::<T>::InvalidNodeType
-			);
+			let pays = Self::ensure_key_admin(origin)?;
 
 			// Strip "0x" prefix if present
 			let stripped_key = Self::strip_prefix(key.clone());
@@ -324,13 +301,14 @@ pub mod pallet {
 			if !Self::is_valid_hex(&stripped_key) {
 				return Err(Error::<T>::InvalidHexString.into());
 			}
+			Self::ensure_key_len(&stripped_key)?;
 
 			// Store the data public key
 			DataPublicKeys::<T>::insert(&account, stripped_key);
 
 			// Emit an event
 			Self::deposit_event(Event::DataPublicKeySet(account));
-			Ok(crate::validator_fee(&who, &main_account).into())
+			Ok(pays.into())
 		}
 
 		#[pallet::call_index(4)]
@@ -340,25 +318,7 @@ pub mod pallet {
 			account: T::AccountId,
 			key: Vec<u8>,
 		) -> DispatchResultWithPostInfo {
-			let who = ensure_signed(origin)?;
-
-			let main_account =
-				if let Some(primary) = pallet_arion::Pallet::<T>::get_primary_account(&who)? {
-					primary
-				} else {
-					who.clone()
-				};
-
-			// Check if the node is registered
-			let node_info =
-				pallet_registration::Pallet::<T>::get_registered_node_for_owner(&main_account)
-					.ok_or(Error::<T>::NodeNotRegistered)?;
-
-			// Verify the node type is Validator
-			ensure!(
-				node_info.node_type == pallet_registration::NodeType::Validator,
-				Error::<T>::InvalidNodeType
-			);
+			let pays = Self::ensure_key_admin(origin)?;
 
 			// Strip "0x" prefix if present
 			let stripped_key = Self::strip_prefix(key.clone());
@@ -367,13 +327,14 @@ pub mod pallet {
 			if !Self::is_valid_hex(&stripped_key) {
 				return Err(Error::<T>::InvalidHexString.into());
 			}
+			Self::ensure_key_len(&stripped_key)?;
 
 			// Store the message public key
 			MessagePublicKeys::<T>::insert(&account, stripped_key);
 
 			// Emit an event
 			Self::deposit_event(Event::MessagePublicKeySet(account));
-			Ok(crate::validator_fee(&who, &main_account).into())
+			Ok(pays.into())
 		}
 
 		/// Update the account profile for the user.
@@ -385,26 +346,9 @@ pub mod pallet {
 			node_id: Vec<u8>,
 			encryption_key: Vec<u8>,
 		) -> DispatchResultWithPostInfo {
-			let who = ensure_signed(origin)?;
-
-			// Get the main account if this is a proxy, otherwise use the account itself
-			let main_account =
-				if let Some(primary) = pallet_arion::Pallet::<T>::get_primary_account(&who)? {
-					primary
-				} else {
-					who.clone()
-				};
-
-			// Check if the node is registered
-			let node_info =
-				pallet_registration::Pallet::<T>::get_registered_node_for_owner(&main_account)
-					.ok_or(Error::<T>::NodeNotRegistered)?;
-
-			// Verify the node type is Validator
-			ensure!(
-				node_info.node_type == pallet_registration::NodeType::Validator,
-				Error::<T>::InvalidNodeType
-			);
+			let pays = Self::ensure_key_admin(origin)?;
+			Self::ensure_key_len(&encryption_key)?;
+			Self::ensure_node_id_len(&node_id)?;
 
 			// Create or update the account profile
 			let profile = AccountProfile { node_id, encryption_key };
@@ -412,7 +356,7 @@ pub mod pallet {
 
 			// Emit an event (optional)
 			Self::deposit_event(Event::AccountProfileUpdated(account));
-			Ok(crate::validator_fee(&who, &main_account).into())
+			Ok(pays.into())
 		}
 
 		#[pallet::call_index(6)]
@@ -440,6 +384,9 @@ pub mod pallet {
 			let node_info =
 				pallet_registration::Pallet::<T>::get_registered_node_for_owner(&main_account)
 					.ok_or(Error::<T>::NodeNotRegistered)?;
+
+			Self::ensure_key_len(&encryption_key)?;
+			Self::ensure_node_id_len(&node_id)?;
 
 			// --- Decode & check the challenge ---
 			log::info!("Starting challenge decoding...");
@@ -481,6 +428,11 @@ pub mod pallet {
 			}
 			ensure!(!UsedChallenges::<T>::contains_key(ch_hash), Error::<T>::ChallengeReused);
 			ensure!(public_key == node_id_bytes, Error::<T>::InvalidSignature);
+			// The stored node id must be the one the signature covers.
+			ensure!(
+				Self::hex_to_bytes(&node_id).map_or(false, |b| b == node_id_bytes),
+				Error::<T>::NodeIdMismatch
+			);
 			// Verify the signature
 			if signature.len() != 64 || public_key.len() != 32 {
 				return Err(Error::<T>::InvalidSignature.into());
@@ -502,6 +454,48 @@ pub mod pallet {
 	}
 
 	impl<T: Config> Pallet<T> {
+		/// Who may set keys, usernames or profiles for an account: Root, or a trusted validator
+		/// ([`pallet_utils::TRUSTED_VALIDATORS`], directly or through its proxy) that is also
+		/// registered as a `Validator` node. An encryption key set here decides who can read data
+		/// encrypted to that account, so a node type check alone (open to any SN75 permit holder
+		/// since HIP-01) is not enough. Returns the fee to charge on success.
+		fn ensure_key_admin(origin: OriginFor<T>) -> Result<Pays, DispatchError> {
+			let Some(who) = ensure_signed_or_root(origin)? else {
+				return Ok(Pays::No);
+			};
+			let main_account = pallet_arion::Pallet::<T>::get_primary_account(&who)?
+				.unwrap_or_else(|| who.clone());
+			ensure!(
+				pallet_utils::is_trusted_validator(&who)
+					|| pallet_utils::is_trusted_validator(&main_account),
+				Error::<T>::NotAuthorized
+			);
+			let node_info =
+				pallet_registration::Pallet::<T>::get_registered_node_for_owner(&main_account)
+					.ok_or(Error::<T>::NodeNotRegistered)?;
+			ensure!(
+				node_info.node_type == pallet_registration::NodeType::Validator,
+				Error::<T>::InvalidNodeType
+			);
+			Ok(crate::validator_fee(&who, &main_account))
+		}
+
+		fn ensure_key_len(key: &[u8]) -> DispatchResult {
+			ensure!(
+				!key.is_empty() && key.len() <= crate::MAX_ENCRYPTION_KEY_LEN,
+				Error::<T>::InvalidEncryptionKeyLength
+			);
+			Ok(())
+		}
+
+		fn ensure_node_id_len(node_id: &[u8]) -> DispatchResult {
+			ensure!(
+				!node_id.is_empty() && node_id.len() <= crate::MAX_NODE_ID_LEN,
+				Error::<T>::InvalidNodeIdLength
+			);
+			Ok(())
+		}
+
 		// Utility function to check if a byte vector is valid hex
 		fn is_valid_hex(data: &[u8]) -> bool {
 			// Accept all byte arrays as valid since we're dealing with raw bytes
