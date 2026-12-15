@@ -25,7 +25,7 @@ use sp_runtime::{traits::BlakeTwo256, ConsensusEngineId, Permill};
 use sp_std::{marker::PhantomData, prelude::*};
 // Frontier
 use hippius_primitives::{
-	evm::{GAS_LIMIT_POV_SIZE_RATIO, WEIGHT_PER_GAS},
+	evm::WEIGHT_PER_GAS,
 	impl_proxy_type,
 };
 use pallet_ethereum::PostLogContent;
@@ -73,11 +73,20 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
 impl_proxy_type!();
 
 parameter_types! {
-	/// EVM gas limit
+	/// EVM gas limit: the most gas one Normal extrinsic can carry. An Ethereum transaction's
+	/// weight is its gas limit times `WeightPerGas`, and `CheckWeight` refuses anything above
+	/// the Normal `max_extrinsic`, so a transaction at the full block gas limit must fit in it.
 	pub BlockGasLimit: U256 = U256::from(
-		NORMAL_DISPATCH_RATIO * MAXIMUM_BLOCK_WEIGHT.ref_time() / WEIGHT_PER_GAS
+		BlockWeights::get()
+			.get(frame_support::dispatch::DispatchClass::Normal)
+			.max_extrinsic
+			.expect("Normal extrinsics have a weight limit configured; qed")
+			.ref_time() / WEIGHT_PER_GAS
 	);
-	pub const GasLimitPovSizeRatio: u64 = GAS_LIMIT_POV_SIZE_RATIO;
+	/// No proof-size (PoV) metering for EVM execution. Block proof size is unbounded on this
+	/// solochain, and with a ratio > 0 every EVM transaction would pay
+	/// `max(gas, proof_bytes * ratio)` and fail once its proof passes `gas_limit / ratio`.
+	pub const GasLimitPovSizeRatio: u64 = 0;
 	pub WeightPerGas: Weight = Weight::from_parts(WEIGHT_PER_GAS, 0);
 	pub PrecompilesValue: HipiusPrecompiles<Runtime> = HipiusPrecompiles::<_>::new();
 }
@@ -89,8 +98,8 @@ pub type CustomEVMCurrencyAdapter =
 impl pallet_evm::Config for Runtime {
 	type FeeCalculator = BaseFee;
 	/// Gas and weight convert at `WeightPerGas` (25,000 ps per gas), the same rate `BlockGasLimit`
-	/// is derived from, with proof size at `GasLimitPovSizeRatio`. EVM execution is therefore
-	/// counted in block weight at its real cost.
+	/// is derived from, with no proof size (see `GasLimitPovSizeRatio`). EVM execution is
+	/// therefore counted in block weight at its real cost.
 	type GasWeightMapping = pallet_evm::FixedGasWeightMapping<Self>;
 	type WeightPerGas = WeightPerGas;
 	type BlockHashMapping = pallet_ethereum::EthereumBlockHashMapping<Self>;

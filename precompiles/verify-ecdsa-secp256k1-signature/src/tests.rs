@@ -151,3 +151,23 @@ fn verify_runs_out_of_gas_below_its_cost() {
 			.execute_error(fp_evm::ExitError::OutOfGas);
 	});
 }
+
+#[test]
+fn short_or_empty_public_key_returns_false() {
+	ExtBuilder::default().build().execute_with(|| {
+		for public in [vec![], vec![2u8; 32]] {
+			precompiles()
+				.prepare_test(
+					TestAccount::Alex,
+					H160::from_low_u64_be(1),
+					PCall::verify {
+						public_bytes: public.into(),
+						signature_bytes: vec![0u8; 64].into(),
+						message: vec![0u8; 32].into(),
+					},
+				)
+				.expect_no_logs()
+				.execute_returns(false);
+		}
+	});
+}

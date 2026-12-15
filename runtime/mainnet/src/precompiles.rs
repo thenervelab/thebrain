@@ -49,6 +49,36 @@ use precompile_utils::precompile_set::*;
 
 type EthereumPrecompilesChecks = (AcceptDelegateCall, CallableByContract, CallableByPrecompile);
 
+/// Runs precompile `P` after charging `PS` picoseconds of validator time as gas, at
+/// `WEIGHT_PER_GAS`. For Frontier precompiles whose own gas schedule is far below what they
+/// cost in the Wasm runtime. `P` still charges its own (small) linear cost on top.
+pub struct ChargeValidatorTime<P, const PS: u64>(core::marker::PhantomData<P>);
+
+impl<P: fp_evm::Precompile, const PS: u64> ChargeValidatorTime<P, PS> {
+	pub const GAS: u64 = PS.div_ceil(hippius_primitives::evm::WEIGHT_PER_GAS);
+}
+
+impl<P: fp_evm::Precompile, const PS: u64> fp_evm::Precompile for ChargeValidatorTime<P, PS> {
+	fn execute(handle: &mut impl fp_evm::PrecompileHandle) -> fp_evm::PrecompileResult {
+		handle.record_cost(Self::GAS)?;
+		P::execute(handle)
+	}
+}
+
+// Wasm (wasmtime 8.0.1) times, measured on a laptop and scaled 6x. ed25519 verification ran
+// 5.1-5.4x slower on the testnet validator than on the same laptop (254.2 µs there).
+/// 1027: decompress and add up to 10 Ristretto points (44.3 µs for 10 on the laptop).
+pub const CURVE25519_ADD_PS: u64 = 270_000_000;
+/// 1028: decompress one Ristretto point and multiply by a scalar (55.7 µs on the laptop).
+pub const CURVE25519_SCALAR_MUL_PS: u64 = 340_000_000;
+/// 1029: ed25519-dalek 2.1.1 verify of a 32-byte message (47.8 µs on the laptop).
+pub const ED25519_VERIFY_PS: u64 = 300_000_000;
+
+pub type PricedCurve25519Add = ChargeValidatorTime<Curve25519Add, CURVE25519_ADD_PS>;
+pub type PricedCurve25519ScalarMul =
+	ChargeValidatorTime<Curve25519ScalarMul, CURVE25519_SCALAR_MUL_PS>;
+pub type PricedEd25519Verify = ChargeValidatorTime<Ed25519Verify, ED25519_VERIFY_PS>;
+
 pub struct NativeErc20Metadata;
 
 /// ERC20 metadata for the native token.
@@ -98,9 +128,9 @@ pub type HipiusPrecompilesAt<R> = (
 	PrecompileAt<AddressU64<1024>, Sha3FIPS256, (CallableByContract, CallableByPrecompile)>,
 	PrecompileAt<AddressU64<1025>, Dispatch<R>, (CallableByContract, CallableByPrecompile)>,
 	PrecompileAt<AddressU64<1026>, ECRecoverPublicKey, (CallableByContract, CallableByPrecompile)>,
-	PrecompileAt<AddressU64<1027>, Curve25519Add, (CallableByContract, CallableByPrecompile)>,
-	PrecompileAt<AddressU64<1028>, Curve25519ScalarMul, (CallableByContract, CallableByPrecompile)>,
-	PrecompileAt<AddressU64<1029>, Ed25519Verify, (CallableByContract, CallableByPrecompile)>,
+	PrecompileAt<AddressU64<1027>, PricedCurve25519Add, (CallableByContract, CallableByPrecompile)>,
+	PrecompileAt<AddressU64<1028>, PricedCurve25519ScalarMul, (CallableByContract, CallableByPrecompile)>,
+	PrecompileAt<AddressU64<1029>, PricedEd25519Verify, (CallableByContract, CallableByPrecompile)>,
 	// Hippius precompiles
 	PrecompileAt<
 		AddressU64<2048>,

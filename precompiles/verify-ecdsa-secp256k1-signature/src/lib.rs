@@ -75,6 +75,11 @@ impl<Runtime: pallet_evm::Config> EcdsaSecp256k1Precompile<Runtime> {
 			signature_bytes, public_bytes, message,
 		);
 
+		// A compressed SEC1 key is exactly 33 bytes. Converting any other length to the
+		// fixed-size array below would panic.
+		if public_bytes.len() != 33 {
+			return Ok(false);
+		}
 		let maybe_pub_key_point = k256::AffinePoint::from_bytes(public_bytes.as_slice().into());
 
 		let pub_key_point = if let Some(x) = maybe_pub_key_point.into() {
