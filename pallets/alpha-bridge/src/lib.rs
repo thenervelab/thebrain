@@ -49,8 +49,12 @@ use sp_std::{collections::btree_set::BTreeSet, prelude::*};
 
 pub use pallet::*;
 
-/// The current storage version
-const STORAGE_VERSION: StorageVersion = StorageVersion::new(0);
+/// The current storage version.
+///
+/// Mainnet is at 1: the pre-redesign bridge migrated it there, and the redesign reset
+/// this constant to 0 without a migration. Kept at 1 so code and chain agree; there is
+/// no storage change between them.
+const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
 
 /// Domain separator for withdrawal request ID generation
 const DOMAIN_WITHDRAWAL_REQUEST: &[u8] = b"WITHDRAWAL_REQUEST-V1";

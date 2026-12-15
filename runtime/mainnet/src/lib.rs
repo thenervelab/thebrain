@@ -25,7 +25,13 @@ mod filters;
 pub mod frontier_evm;
 pub mod impls;
 pub mod migrations;
+#[cfg(test)]
+mod fee_free_tests;
 pub mod precompiles;
+pub mod signed_extensions;
+#[cfg(test)]
+mod fee_tests;
+pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;
 use sp_core::crypto::Ss58Codec;
@@ -657,7 +663,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92025,
+	spec_version: 92028,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
@@ -843,8 +849,9 @@ impl pallet_balances::Config for Runtime {
 }
 
 parameter_types! {
-	// pub const TransactionByteFee: Balance = MILLIUNIT;
-	pub const TransactionByteFee: Balance = MILLIUNIT / 2;
+	// Per-byte fee: ~0.000075 UNIT for a 150-byte transfer. Fees scale with size, so a
+	// ~5.5 KB post-quantum transaction still costs ~37x a 150-byte ed25519 one.
+	pub const TransactionByteFee: Balance = MICROUNIT / 2;
 	// pub const OperationalFeeMultiplier: u8 = 5;
 	pub const OperationalFeeMultiplier: u8 = 2;
 	pub const TargetBlockFullness: Perquintill = Perquintill::from_percent(25);
@@ -861,7 +868,10 @@ impl pallet_transaction_payment::Config for Runtime {
 	type OnChargeTransaction = CurrencyAdapter<Balances, impls::HippocampusFees<Runtime>>;
 	type OperationalFeeMultiplier = OperationalFeeMultiplier;
 	type WeightToFee = IdentityFee<Balance>;
-	type LengthToFee = IdentityFee<Balance>;
+	// Charge per encoded byte. Signatures are checked before fees are charged, so this
+	// prices large valid extrinsics (e.g. post-quantum signatures) but does not stop spam
+	// with invalid ones; that is handled by transaction-pool limits on the node.
+	type LengthToFee = frame_support::weights::ConstantMultiplier<Balance, TransactionByteFee>;
 	type FeeMultiplierUpdate = pallet_transaction_payment::ConstFeeMultiplier<FeeMultiplier>;
 	// type FeeMultiplierUpdate = TargetedFeeAdjustment<
 	// 	Self,
@@ -1296,11 +1306,10 @@ impl pallet_session::historical::Config for Runtime {
 }
 
 parameter_types! {
-	// Six sessions in an era (24 hours).
+	// Three 2-hour sessions per era (6 hours).
 	pub const SessionsPerEra: sp_staking::SessionIndex = SESSIONS_PER_ERA / 2;
-	// 28 eras for unbonding (28 days).
+	// See `hippius_primitives::staking` for the durations; defer must stay below bonding.
 	pub const BondingDuration: sp_staking::EraIndex = BONDING_DURATION;
-	// 27 eras for slash defer duration (27 days).
 	pub const SlashDeferDuration: sp_staking::EraIndex = SLASH_DEFER_DURATION;
 	pub const MaxNominatorRewardedPerValidator: u32 = MAX_NOMINATOR_REWARDED_PER_VALIDATOR;
 	//pub const OffendingValidatorsThreshold: Perbill = OFFENDING_VALIDATOR_THRESHOLD;
@@ -1681,7 +1690,7 @@ where
 			.saturating_sub(1);
 		let era = Era::mortal(period, current_block);
 		let extra = (
-			frame_system::CheckNonZeroSender::<Runtime>::new(),
+			CheckSender::<Runtime>::new(),
 			frame_system::CheckSpecVersion::<Runtime>::new(),
 			frame_system::CheckTxVersion::<Runtime>::new(),
 			frame_system::CheckGenesis::<Runtime>::new(),
@@ -2452,6 +2461,7 @@ type Migrations = (
 	migrations::ActivateMinerPaymentBank<Runtime>,
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
 	migrations::SeedArionAdminAccounts<Runtime>,
+	migrations::RekeyQueuedSlashes<Runtime>,
 );
 
 /// Block type as expected by this runtime.
@@ -2462,7 +2472,7 @@ pub type SignedBlock = generic::SignedBlock<Block>;
 pub type BlockId = generic::BlockId<Block>;
 /// The SignedExtension to the basic transaction logic.
 pub type SignedExtra = (
-	frame_system::CheckNonZeroSender<Runtime>,
+	CheckSender<Runtime>,
 	frame_system::CheckSpecVersion<Runtime>,
 	frame_system::CheckTxVersion<Runtime>,
 	frame_system::CheckGenesis<Runtime>,
@@ -3454,6 +3464,24 @@ impl_runtime_apis! {
 				equivocation_proof,
 				key_owner_proof,
 			)
+		}
+	}
+
+	#[cfg(feature = "try-runtime")]
+	impl frame_try_runtime::TryRuntime<Block> for Runtime {
+		fn on_runtime_upgrade(checks: frame_try_runtime::UpgradeCheckSelect) -> (Weight, Weight) {
+			let weight = Executive::try_runtime_upgrade(checks).unwrap();
+			(weight, BlockWeights::get().max_block)
+		}
+
+		fn execute_block(
+			block: Block,
+			state_root_check: bool,
+			signature_check: bool,
+			select: frame_try_runtime::TryStateSelect,
+		) -> Weight {
+			Executive::try_execute_block(block, state_root_check, signature_check, select)
+				.expect("execute-block failed")
 		}
 	}
 

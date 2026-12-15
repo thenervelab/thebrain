@@ -45,6 +45,8 @@ fn register_validator(owner: &AccountId, node_id: &[u8]) {
 
 fn update_rankings(who: AccountId) -> sp_runtime::DispatchResult {
 	RankingStorage::update_rankings(RuntimeOrigin::signed(who), vec![], vec![], vec![], vec![])
+		.map(|_| ())
+		.map_err(|e| e.error)
 }
 
 #[test]

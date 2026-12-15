@@ -511,3 +511,118 @@ impl<T: pallet_arion::Config<AccountId = AccountId>> OnRuntimeUpgrade for SeedAr
 		Ok(())
 	}
 }
+
+/// Moves queued slashes onto the new schedule when `SlashDeferDuration` drops from 10 to 7 eras.
+///
+/// A deferred slash is queued under `offence_era + defer + 1`, and when it is applied its offence
+/// era is recomputed as `active_era - SlashDeferDuration`. A slash queued under the old value
+/// would therefore be applied against the wrong era. This re-keys every queued slash from
+/// `key` to `key - 3` (never earlier than the next era, so nothing is skipped), and drops the
+/// empty entries `cancel_deferred_slash` leaves behind.
+///
+/// Runs once: a marker key is written after the first run, so later upgrades (and try-runtime's
+/// idempotency pass) leave the queue alone. Remove from `Migrations` once spec 92026 is live.
+pub struct RekeyQueuedSlashes<T>(sp_std::marker::PhantomData<T>);
+
+const OLD_SLASH_DEFER_DURATION: u32 = 10;
+// Left in state on purpose after this migration is removed: it's a single tiny value, and it
+// keeps the migration a no-op if it is ever re-added. Clear it with `unhashed::kill` if you'd
+// rather not keep it.
+const SLASH_REKEY_DONE: &[u8] = b":hippius:migration:slash-defer-rekeyed:";
+
+#[cfg(feature = "try-runtime")]
+impl<T: pallet_staking::Config> RekeyQueuedSlashes<T> {
+	fn queued() -> usize {
+		pallet_staking::UnappliedSlashes::<T>::iter_values().map(|v| v.len()).sum()
+	}
+}
+
+impl<T: pallet_staking::Config> OnRuntimeUpgrade for RekeyQueuedSlashes<T> {
+	fn on_runtime_upgrade() -> Weight {
+		let db = T::DbWeight::get();
+		if frame_support::storage::unhashed::exists(SLASH_REKEY_DONE) {
+			return db.reads(1);
+		}
+		let new_defer = <T as pallet_staking::Config>::SlashDeferDuration::get();
+		let shift = OLD_SLASH_DEFER_DURATION.saturating_sub(new_defer);
+		let active = pallet_staking::ActiveEra::<T>::get().map(|e| e.index).unwrap_or(0);
+
+		let queued: sp_std::vec::Vec<_> = pallet_staking::UnappliedSlashes::<T>::drain().collect();
+		let entries = queued.len() as u64;
+		let mut moved = 0u64;
+		for (key, slashes) in queued {
+			if slashes.is_empty() {
+				continue;
+			}
+			let new_key = key.saturating_sub(shift).max(active.saturating_add(1));
+			pallet_staking::UnappliedSlashes::<T>::mutate(new_key, |q| q.extend(slashes));
+			moved += 1;
+		}
+		frame_support::storage::unhashed::put(SLASH_REKEY_DONE, &true);
+		log::info!(
+			target: "runtime::migrations",
+			"staking: re-keyed {moved} queued slash era(s) of {entries} for SlashDeferDuration {new_defer}"
+		);
+		db.reads_writes(2 + entries, 1 + entries + moved)
+	}
+
+	#[cfg(feature = "try-runtime")]
+	fn pre_upgrade() -> Result<sp_std::vec::Vec<u8>, sp_runtime::TryRuntimeError> {
+		Ok((Self::queued() as u64).encode())
+	}
+
+	#[cfg(feature = "try-runtime")]
+	fn post_upgrade(state: sp_std::vec::Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
+		let before = u64::decode(&mut &state[..]).map_err(|_| "staking: bad pre_upgrade state")?;
+		frame_support::ensure!(
+			Self::queued() as u64 == before,
+			"staking: queued slashes lost or duplicated while re-keying"
+		);
+		let active = pallet_staking::ActiveEra::<T>::get().map(|e| e.index).unwrap_or(0);
+		let max_key = active + <T as pallet_staking::Config>::SlashDeferDuration::get() + 1;
+		frame_support::ensure!(
+			pallet_staking::UnappliedSlashes::<T>::iter_keys().all(|k| k > active && k <= max_key),
+			"staking: a queued slash is outside the new deferral window"
+		);
+		frame_support::ensure!(
+			frame_support::storage::unhashed::exists(SLASH_REKEY_DONE),
+			"staking: re-key marker not set"
+		);
+		Ok(())
+	}
+}
+
+#[cfg(test)]
+mod rekey_slashes_tests {
+	use super::*;
+	use pallet_staking::{ActiveEra, ActiveEraInfo, UnappliedSlash, UnappliedSlashes};
+
+	fn slash(b: u8) -> UnappliedSlash<AccountId, Balance> {
+		UnappliedSlash::default_from(AccountId::from([b; 32]))
+	}
+
+	#[test]
+	fn rekeys_queued_slashes_once() {
+		sp_io::TestExternalities::default().execute_with(|| {
+			ActiveEra::<Runtime>::put(ActiveEraInfo { index: 100, start: None });
+			// Queued under the old 10-era deferral: key = offence_era + 11.
+			UnappliedSlashes::<Runtime>::insert(111, vec![slash(1)]); // offence era 100 -> 108
+			UnappliedSlashes::<Runtime>::insert(104, vec![slash(2)]); // offence era 93 -> 101
+			UnappliedSlashes::<Runtime>::insert(102, vec![slash(3)]); // would be 99, already past -> 101
+			UnappliedSlashes::<Runtime>::insert(105, Vec::<UnappliedSlash<_, _>>::new()); // cancelled
+
+			RekeyQueuedSlashes::<Runtime>::on_runtime_upgrade();
+
+			let mut keys: Vec<_> = UnappliedSlashes::<Runtime>::iter_keys().collect();
+			keys.sort();
+			assert_eq!(keys, vec![101, 108]);
+			assert_eq!(UnappliedSlashes::<Runtime>::get(101).len(), 2);
+			assert_eq!(UnappliedSlashes::<Runtime>::get(108).len(), 1);
+
+			// A second run (later upgrades, try-runtime's idempotency pass) changes nothing.
+			RekeyQueuedSlashes::<Runtime>::on_runtime_upgrade();
+			assert_eq!(UnappliedSlashes::<Runtime>::get(101).len(), 2);
+			assert_eq!(UnappliedSlashes::<Runtime>::get(108).len(), 1);
+		});
+	}
+}
