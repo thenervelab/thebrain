@@ -96,9 +96,10 @@ where
     #[precompile::public("get_public_item(address)")]
     #[precompile::view]
     fn get_public_item(
-        _handle: &mut impl PrecompileHandle,
+        handle: &mut impl PrecompileHandle,
         address: Address,
     ) -> EvmResult<Vec<u8>> {
+        handle.record_cost(RuntimeHelper::<Runtime>::db_read_gas_cost())?;
         let owner: H160 = address.into();
         let account_id = Runtime::AddressMapping::into_account_id(owner);
         let item = pallet_account_profile::Pallet::<Runtime>::user_public_storage(account_id);
@@ -110,9 +111,10 @@ where
     #[precompile::public("get_private_item(address)")]
     #[precompile::view]
     fn get_private_item(
-        _handle: &mut impl PrecompileHandle,
+        handle: &mut impl PrecompileHandle,
         address: Address,
     ) -> EvmResult<Vec<u8>> {
+        handle.record_cost(RuntimeHelper::<Runtime>::db_read_gas_cost())?;
 
         let owner: H160 = address.into();
         let account_id = Runtime::AddressMapping::into_account_id(owner);
@@ -148,9 +150,11 @@ where
     #[precompile::public("get_storage(address)")]
     #[precompile::view]
     fn get_storage(
-        _handle: &mut impl PrecompileHandle,
+        handle: &mut impl PrecompileHandle,
         address: Address,
     ) -> EvmResult<(Vec<u8>, Vec<u8>)> {
+        handle.record_cost(RuntimeHelper::<Runtime>::db_read_gas_cost())?;
+        handle.record_cost(RuntimeHelper::<Runtime>::db_read_gas_cost())?;
         let owner: H160 = address.into();
         let account_id = Runtime::AddressMapping::into_account_id(owner);
 

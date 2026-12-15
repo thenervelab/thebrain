@@ -21,7 +21,7 @@ use crate::{
 };
 use frame_support::{pallet_prelude::*, parameter_types, traits::FindAuthor, weights::Weight};
 use sp_core::{crypto::ByteArray, H160, U256};
-use sp_runtime::{traits::BlakeTwo256, ConsensusEngineId, DigestItem, Permill};
+use sp_runtime::{traits::BlakeTwo256, ConsensusEngineId, Permill};
 use sp_std::{marker::PhantomData, prelude::*};
 // Frontier
 use hippius_primitives::{
@@ -86,42 +86,12 @@ parameter_types! {
 pub type CustomEVMCurrencyAdapter =
 	pallet_evm::EVMCurrencyAdapter<Balances, impls::HippocampusFees<Runtime>>;
 
-pub struct PrecompileGasWeightMapping<T>(PhantomData<T>);
-
-impl<T: pallet_evm::Config> pallet_evm::GasWeightMapping for PrecompileGasWeightMapping<T> {
-	fn gas_to_weight(gas: u64, without_base_weight: bool) -> Weight {
-		let target = H160::from_low_u64_be(2086);
-
-		// Check if we're in a precompile call context
-		if let Some(info) = frame_system::Pallet::<T>::digest().logs.iter().find_map(|log| {
-			if let DigestItem::PreRuntime(_, data) = log {
-				if data.starts_with(b"evm") {
-					return Some(data);
-				}
-			}
-			None
-		}) {
-			// If this is our precompile, return zero weight
-			if info.ends_with(&target.as_bytes()) {
-				return Weight::zero();
-			}
-		}
-
-		// For non-precompile calls, use the default mapping
-		let _gas_price = T::FeeCalculator::min_gas_price();
-		let base =
-			if without_base_weight { Weight::zero() } else { T::BlockWeights::get().base_block };
-		base.saturating_add(Weight::from_parts(gas, 0))
-	}
-
-	fn weight_to_gas(weight: Weight) -> u64 {
-		weight.ref_time()
-	}
-}
-
 impl pallet_evm::Config for Runtime {
 	type FeeCalculator = BaseFee;
-	type GasWeightMapping = PrecompileGasWeightMapping<Self>;
+	/// Gas and weight convert at `WeightPerGas` (25,000 ps per gas), the same rate `BlockGasLimit`
+	/// is derived from, with proof size at `GasLimitPovSizeRatio`. EVM execution is therefore
+	/// counted in block weight at its real cost.
+	type GasWeightMapping = pallet_evm::FixedGasWeightMapping<Self>;
 	type WeightPerGas = WeightPerGas;
 	type BlockHashMapping = pallet_ethereum::EthereumBlockHashMapping<Self>;
 	type CallOrigin = pallet_evm::EnsureAddressRoot<AccountId>;

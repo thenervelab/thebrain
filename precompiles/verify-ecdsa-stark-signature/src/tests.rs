@@ -101,3 +101,48 @@ pub fn field_element_from_be_hex(hex: &str) -> Felt {
 
 	Felt::from_bytes_be(&buffer)
 }
+
+#[test]
+fn verify_charges_its_cost_up_front() {
+	ExtBuilder.build().execute_with(|| {
+		let public = [1u8; 33];
+		let signature = hex!["0042"];
+		let message = hex!["00"];
+
+		precompiles()
+			.prepare_test(
+				TestAccount::Alex,
+				H160::from_low_u64_be(1),
+				PCall::verify {
+					public_bytes: public.into(),
+					signature_bytes: signature.into(),
+					message: message.into(),
+				},
+			)
+			.expect_cost(crate::verify_gas::<Runtime>(message.len()))
+			.expect_no_logs()
+			.execute_returns(false);
+	});
+}
+
+#[test]
+fn verify_runs_out_of_gas_below_its_cost() {
+	ExtBuilder.build().execute_with(|| {
+		let public = [1u8; 33];
+		let signature = hex!["0042"];
+		let message = hex!["00"];
+
+		precompiles()
+			.prepare_test(
+				TestAccount::Alex,
+				H160::from_low_u64_be(1),
+				PCall::verify {
+					public_bytes: public.into(),
+					signature_bytes: signature.into(),
+					message: message.into(),
+				},
+			)
+			.with_target_gas(Some(crate::verify_gas::<Runtime>(message.len()) - 1))
+			.execute_error(fp_evm::ExitError::OutOfGas);
+	});
+}

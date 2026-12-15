@@ -104,3 +104,50 @@ fn signature_verification_works_secp256k1_ecdsa() {
             .execute_returns(true);
     });
 }
+
+#[test]
+fn verify_charges_its_cost_up_front() {
+	ExtBuilder::default().build().execute_with(|| {
+		let pair = ecdsa::Pair::from_seed(b"12345678901234567890123456789012");
+		let public = pair.public();
+		let signature = hex!["0042"];
+		let message = hex!["00"];
+
+		precompiles()
+			.prepare_test(
+				TestAccount::Alex,
+				H160::from_low_u64_be(1),
+				PCall::verify {
+					public_bytes: <ecdsa::Public as AsRef<[u8]>>::as_ref(&public).into(),
+					signature_bytes: signature.into(),
+					message: message.into(),
+				},
+			)
+			.expect_cost(crate::verify_gas::<Runtime>(message.len()))
+			.expect_no_logs()
+			.execute_returns(false);
+	});
+}
+
+#[test]
+fn verify_runs_out_of_gas_below_its_cost() {
+	ExtBuilder::default().build().execute_with(|| {
+		let pair = ecdsa::Pair::from_seed(b"12345678901234567890123456789012");
+		let public = pair.public();
+		let signature = hex!["0042"];
+		let message = hex!["00"];
+
+		precompiles()
+			.prepare_test(
+				TestAccount::Alex,
+				H160::from_low_u64_be(1),
+				PCall::verify {
+					public_bytes: <ecdsa::Public as AsRef<[u8]>>::as_ref(&public).into(),
+					signature_bytes: signature.into(),
+					message: message.into(),
+				},
+			)
+			.with_target_gas(Some(crate::verify_gas::<Runtime>(message.len()) - 1))
+			.execute_error(fp_evm::ExitError::OutOfGas);
+	});
+}

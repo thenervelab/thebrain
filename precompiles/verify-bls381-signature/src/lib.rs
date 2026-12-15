@@ -26,6 +26,23 @@ mod mock;
 #[cfg(test)]
 mod tests;
 
+
+/// Validator time for one verify, in picoseconds: BLS12-381 (snowbridge-milagro-bls 1.5.4) in Wasm (wasmtime 8.0.1, as the
+/// node runs it) measured at 10161.7 µs + 73.24 ns per message byte on a laptop, times 6.3,
+/// the largest validator/laptop ratio measured for Wasm signature checks (PQ Phase 0, #93).
+pub const VERIFY_BASE_PS: u64 = 64_018_710_000;
+/// Extra validator time per message byte, in picoseconds. See [`VERIFY_BASE_PS`].
+pub const VERIFY_PER_BYTE_PS: u64 = 461_410;
+
+/// Gas for one verify of a `message_len`-byte message: the validator time converted at the
+/// runtime's `WeightPerGas`, rounded up. Charged before any work is done.
+pub fn verify_gas<Runtime: pallet_evm::Config>(message_len: usize) -> u64 {
+	use sp_core::Get;
+	let ps = VERIFY_BASE_PS
+		.saturating_add(VERIFY_PER_BYTE_PS.saturating_mul(message_len as u64));
+	ps.div_ceil(Runtime::WeightPerGas::get().ref_time().max(1))
+}
+
 /// A precompile to verify Bls-381 signatures
 pub struct Bls381Precompile<Runtime>(PhantomData<Runtime>);
 
@@ -34,7 +51,7 @@ impl<Runtime: pallet_evm::Config> Bls381Precompile<Runtime> {
 	#[precompile::public("verify(bytes,bytes,bytes)")]
 	#[precompile::view]
 	fn verify(
-		_handle: &mut impl PrecompileHandle,
+		handle: &mut impl PrecompileHandle,
 		public_bytes: BoundedBytes<ConstU32<96>>,
 		signature_bytes: BoundedBytes<ConstU32<384>>,
 		message: UnboundedBytes,
@@ -43,6 +60,7 @@ impl<Runtime: pallet_evm::Config> Bls381Precompile<Runtime> {
 		let public_bytes: Vec<u8> = public_bytes.into();
 		let signature_bytes: Vec<u8> = signature_bytes.into();
 		let message: Vec<u8> = message.into();
+		handle.record_cost(verify_gas::<Runtime>(message.len()))?;
 
 		log::trace!(
 			target: "Bls-381-Precompile",

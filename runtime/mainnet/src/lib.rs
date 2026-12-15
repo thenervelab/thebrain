@@ -31,6 +31,8 @@ pub mod precompiles;
 pub mod signed_extensions;
 #[cfg(test)]
 mod fee_tests;
+#[cfg(test)]
+mod evm_gas_tests;
 pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;
@@ -663,7 +665,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92028,
+	spec_version: 92029,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
