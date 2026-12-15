@@ -3294,7 +3294,12 @@ pub mod pallet {
         /// to a `node_id`. PR-I6 replaces this with the KBS-issued
         /// certificate flow.
         #[pallet::call_index(41)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::set_audit_vm_pubkey(), Pays::Yes))]
+        // +1 write: also removes the node's ML-DSA key (#99).
+        #[pallet::weight((
+            <T as pallet::Config>::WeightInfo::set_audit_vm_pubkey()
+                .saturating_add(T::DbWeight::get().writes(1)),
+            Pays::Yes
+        ))]
         pub fn set_audit_vm_pubkey(
             origin: OriginFor<T>,
             node_id: [u8; 32],
@@ -3385,7 +3390,12 @@ pub mod pallet {
         /// key. Admin-only. In-flight live attestations signed by
         /// the removed key will be rejected on submission.
         #[pallet::call_index(43)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::remove_kbs_attestation_pubkey(), Pays::Yes))]
+        // +1 write: also removes an ML-DSA key listed under this id (#99).
+        #[pallet::weight((
+            <T as pallet::Config>::WeightInfo::remove_kbs_attestation_pubkey()
+                .saturating_add(T::DbWeight::get().writes(1)),
+            Pays::Yes
+        ))]
         pub fn remove_kbs_attestation_pubkey(
             origin: OriginFor<T>,
             pubkey: [u8; 32],
@@ -3475,7 +3485,12 @@ pub mod pallet {
         /// is a follow-up once we benchmark the per-call dispatch
         /// overhead.
         #[pallet::call_index(44)]
-        #[pallet::weight((<T as pallet::Config>::WeightInfo::submit_live_attestation(), Pays::Yes))]
+        // +1 read: the ML-DSA key-id check (#99).
+        #[pallet::weight((
+            <T as pallet::Config>::WeightInfo::submit_live_attestation()
+                .saturating_add(T::DbWeight::get().reads(1)),
+            Pays::Yes
+        ))]
         pub fn submit_live_attestation(
             origin: OriginFor<T>,
             view: LiveAttestationView<T::MaxVmIdLen>,
@@ -3492,6 +3507,7 @@ pub mod pallet {
         #[pallet::call_index(60)]
         #[pallet::weight((
             <T as pallet::Config>::WeightInfo::submit_live_attestation()
+                .saturating_add(T::DbWeight::get().reads(1)) // the ML-DSA key lookup
                 .saturating_add(pallet_pq_keys::pq_verify_weight::<T>(body.len())),
             Pays::Yes
         ))]
