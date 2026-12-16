@@ -5,7 +5,7 @@ Post-quantum (ML-DSA-65) keys and a polkadot.js signer for Hippius accounts. Not
 ```js
 import { PqSigner, bindPqKeyTx, derivePqKey } from '@hippius/pq-signer';
 
-const pqKey = derivePqKey(suri); // same secret URI as the sr25519 account: no new backup
+const pqKey = derivePqKey(suri, { type: pair.type }); // same secret URI as the account: no new backup
 
 // Once, signed with the account's classical key:
 await bindPqKeyTx(api, pair, pqKey).signAndSend(pair);

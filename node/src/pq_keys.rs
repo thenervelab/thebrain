@@ -68,7 +68,9 @@ fn effective_suri(suri: &str, password: Option<&str>) -> String {
 
 /// Writes the seed (and auto-bind authorization) of each `hips` account in the keystore, and
 /// drops what's left of accounts in `previous` that are gone, and `hipq` keys nothing uses.
-/// Returns the accounts it wrote.
+/// An account whose keystore file is there but couldn't be read or used on this pass counts as
+/// present: its seed stays, and no `hipq` key is removed this pass, so a transient read failure
+/// doesn't stop its offchain workers signing. Returns the accounts still present.
 fn sync<S: OffchainStorage>(
 	keystore: &PathBuf,
 	password: Option<&str>,
@@ -78,6 +80,8 @@ fn sync<S: OffchainStorage>(
 ) -> BTreeSet<[u8; 32]> {
 	let mut accounts = BTreeSet::new();
 	let mut wrap_keys = BTreeSet::new();
+	// Accounts whose file is there but failed this pass: kept as they were.
+	let mut failed = BTreeSet::new();
 	let Ok(entries) = std::fs::read_dir(keystore) else { return previous.clone() };
 	for entry in entries.flatten() {
 		let name = entry.file_name().to_string_lossy().into_owned();
@@ -90,6 +94,7 @@ fn sync<S: OffchainStorage>(
 		let Some(suri) = std::fs::read_to_string(entry.path()).ok().and_then(|s| serde_json::from_str::<String>(&s).ok())
 		else {
 			log::warn!(target: "pq-keys", "{account}: keystore entry unreadable, no PQ key");
+			failed.insert(public);
 			continue;
 		};
 		let suri = effective_suri(&suri, password);
@@ -97,16 +102,19 @@ fn sync<S: OffchainStorage>(
 			Ok(pair) if pair.public().0 == public => pair,
 			_ => {
 				log::warn!(target: "pq-keys", "{account}: keystore entry doesn't match its file name, no PQ key");
+				failed.insert(public);
 				continue;
 			},
 		};
 		let Ok(seed) = pq_seed_from_suri(&suri) else {
 			log::warn!(target: "pq-keys", "{account}: can't derive a PQ key from the keystore entry");
+			failed.insert(public);
 			continue;
 		};
 		let entry = node_seed_entry(&seed, &public);
 		if let Err(e) = write_wrap_key(keystore, &entry) {
 			log::warn!(target: "pq-keys", "{account}: can't store the PQ wrapping key in the keystore: {e}");
+			failed.insert(public);
 			continue;
 		}
 		wrap_keys.insert(wrap_key_file(&entry));
@@ -124,12 +132,16 @@ fn sync<S: OffchainStorage>(
 			db.remove(STORAGE_PREFIX, &auth_key);
 		}
 	}
+	// Failed accounts that were there before stay, with whatever they had.
+	accounts.extend(failed.iter().filter(|a| previous.contains(*a)).copied());
 	for gone in previous.difference(&accounts) {
 		db.remove(STORAGE_PREFIX, &seed_key(gone));
 		db.remove(STORAGE_PREFIX, &auto_bind_key(gone));
 		log::info!(target: "pq-keys", "{}: no longer in the keystore, PQ key removed", AccountId32::from(*gone).to_ss58check());
 	}
-	remove_unused_wrap_keys(keystore, &wrap_keys);
+	if failed.is_empty() {
+		remove_unused_wrap_keys(keystore, &wrap_keys);
+	}
 	accounts
 }
 
@@ -186,5 +198,44 @@ mod tests {
 		let keystore = sr25519::Pair::from_string("//Alice", Some("pw")).unwrap();
 		let ours = sr25519::Pair::from_string(&effective_suri("//Alice", Some("pw")), None).unwrap();
 		assert_eq!(keystore.public(), ours.public());
+	}
+
+	#[test]
+	fn a_keystore_entry_that_fails_one_pass_keeps_its_seed() {
+		use sp_core::offchain::storage::InMemOffchainStorage;
+		let dir = std::env::temp_dir().join(format!("pq-keys-sync-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let public = sr25519::Pair::from_string("//Alice", None).unwrap().public().0;
+		let file = dir.join(format!("{HIPS_PREFIX}{}", hex::encode(public)));
+		std::fs::write(&file, "\"//Alice\"").unwrap();
+		let hipq = |dir: &PathBuf| {
+			std::fs::read_dir(dir)
+				.unwrap()
+				.flatten()
+				.filter(|e| e.file_name().to_string_lossy().starts_with(&hex::encode(WRAP_KEY_TYPE.0)))
+				.count()
+		};
+		let mut db = InMemOffchainStorage::default();
+
+		let first = sync(&dir, None, &mut db, false, &BTreeSet::new());
+		assert!(first.contains(&public));
+		let seed = db.get(STORAGE_PREFIX, &seed_key(&public)).expect("seed written");
+		assert_eq!(hipq(&dir), 1);
+
+		// Unreadable for one pass: the seed and the wrapping key stay.
+		std::fs::write(&file, "not json").unwrap();
+		let second = sync(&dir, None, &mut db, false, &first);
+		assert!(second.contains(&public));
+		assert_eq!(db.get(STORAGE_PREFIX, &seed_key(&public)), Some(seed));
+		assert_eq!(hipq(&dir), 1);
+
+		// Gone from the keystore: both are removed.
+		std::fs::remove_file(&file).unwrap();
+		let third = sync(&dir, None, &mut db, false, &second);
+		assert!(third.is_empty());
+		assert_eq!(db.get(STORAGE_PREFIX, &seed_key(&public)), None);
+		assert_eq!(hipq(&dir), 0);
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 }

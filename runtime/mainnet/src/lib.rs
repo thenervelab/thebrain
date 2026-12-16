@@ -1676,6 +1676,13 @@ parameter_types! {
 	pub const StakingUnsignedPriority: TransactionPriority = TransactionPriority::MAX / 2;
 }
 
+/// How long, in blocks, a transaction signed by an offchain worker stays valid. `Signer` takes
+/// the nonce from chain state, which doesn't see the worker's own transactions still in the
+/// pool. Shorter than the shortest report interval (rankings every 100 blocks, metrics and
+/// hardware every 300), so a report from the previous interval has expired before the next is
+/// signed, and can't take its nonce.
+pub const OCW_TX_MORTALITY: u64 = 64;
+
 impl<LocalCall> frame_system::offchain::CreateSignedTransaction<LocalCall> for Runtime
 where
 	RuntimeCall: From<LocalCall>,
@@ -1687,8 +1694,7 @@ where
 		nonce: Nonce,
 	) -> Option<(RuntimeCall, <UncheckedExtrinsic as traits::Extrinsic>::SignaturePayload)> {
 		let tip = 0;
-		// take the biggest period possible.
-		let period = BlockHashCount::get().checked_next_power_of_two().map(|c| c / 2).unwrap_or(2);
+		let period = OCW_TX_MORTALITY;
 		let current_block = System::block_number()
 			.saturated_into::<u64>()
 			// The `System::block_number` is initialized with `n+1`,
