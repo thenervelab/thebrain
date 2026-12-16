@@ -82,6 +82,13 @@ It also reports the share of stake bonded by bound stashes, and the largest unbo
 
 **EVM funds:** EVM-mapped accounts can't bind, and the freeze stops Ethereum transactions. Funds held by EVM accounts are stuck from the freeze until an EVM migration path exists. Decide on that before turning the freeze on.
 
+The recovery path that exists today is one root call per account:
+1. The owner makes an ML-DSA-65 key (`randomPqKey()`, or pq-cli) and a bind proof for the mapped account, `0x…` → its `HashedAddressMapping` SS58 address.
+2. Root calls `pqKeys.forceSetPqKey(mapped, public, proof)`. The proof means root can't set a key the owner doesn't hold.
+3. The owner moves the funds out with a PQ-signed substrate transaction from the mapped account (`balances.transferKeepAlive` to their bound account).
+
+The owner has to prove they own the `0x…` address before root acts, for example a signed message checked off-chain.
+
 ## What gets signed
 
 ML-DSA-65, with context `hippius/pq/tx/v1`, over the full SCALE `(call, extra, additional_signed)`. Unlike sr25519, it is never hashed when over 256 bytes. The signature is the runtime's `ExtrinsicSignature::MlDsa65`: `0x03`, compact length, then the 3,309 signature bytes. Bind and rotate proofs sign SCALE `(genesis_hash, account)` with context `hippius/pq/bind/v1`.
