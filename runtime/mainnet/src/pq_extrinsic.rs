@@ -12,7 +12,10 @@
 
 use crate::{pq_signature::ExtrinsicSignature, AccountId, Address, Runtime, RuntimeCall, SignedExtra};
 use fp_self_contained::{CheckedExtrinsic, CheckedSignature, SelfContainedCall};
-use frame_support::dispatch::{DispatchInfo, GetDispatchInfo};
+use frame_support::{
+	dispatch::{DispatchInfo, GetDispatchInfo},
+	traits::Get,
+};
 use parity_scale_codec::{Decode, Encode};
 use sp_runtime::{
 	generic,
@@ -67,8 +70,20 @@ impl UncheckedExtrinsic {
 		}
 		let who = lookup.lookup(address)?;
 		if verify {
-			let msg = Self::pq_signing_payload(&function, &extra)?;
-			if !pallet_pq_keys::Pallet::<Runtime>::verify_tx(&who, &sig, &msg) {
+			// Cheap checks first, before encoding the payload and running the verify: the
+			// signer must be bound, and the verify must fit in one extrinsic's weight.
+			let Some(public) = pallet_pq_keys::PqKeyOf::<Runtime>::get(&who) else {
+				return Err(InvalidTransaction::BadProof.into());
+			};
+			let additional = extra.additional_signed()?;
+			let len = function.encoded_size() + extra.encoded_size() + additional.encoded_size();
+			let class = function.get_dispatch_info().class;
+			let max = <Runtime as frame_system::Config>::BlockWeights::get().get(class).max_extrinsic;
+			if max.map_or(false, |m| pallet_pq_keys::pq_verify_weight::<Runtime>(len).any_gt(m)) {
+				return Err(InvalidTransaction::ExhaustsResources.into());
+			}
+			let msg = (&function, &extra, additional).encode();
+			if !pallet_pq_keys::verify_ml_dsa_65(&public, &sig, &msg, pallet_pq_keys::TX_CONTEXT) {
 				return Err(InvalidTransaction::BadProof.into());
 			}
 		}
