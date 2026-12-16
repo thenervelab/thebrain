@@ -132,14 +132,30 @@ fn charges_the_measured_verify_cost() {
 	ExtBuilder::default().build().execute_with(|| {
 		let (pk, sk) = keypair(1);
 		let msg = vec![0x42u8; 10_000];
-		let expected = verify_gas::<Runtime>(msg.len() + CTX.len());
-		// 913 µs base at 25,000 ps per gas, plus ~0.42 gas per signed byte.
+		let input: Vec<u8> = call(pk, sign(&sk, &msg, CTX), &msg, CTX).into();
+		let expected = verify_gas::<Runtime>(input.len());
+		// 913 µs base at 25,000 ps per gas, plus ~0.42 gas per byte of calldata.
 		assert_eq!(verify_gas::<Runtime>(0), 36_520);
-		assert_eq!(expected, (913_000_000u64 + 10_490 * 10_010).div_ceil(25_000));
+		assert_eq!(expected, (913_000_000u64 + 10_490 * input.len() as u64).div_ceil(25_000));
 		precompiles()
-			.prepare_test(TestAccount::Alex, H160::from_low_u64_be(1), call(pk, sign(&sk, &msg, CTX), &msg, CTX))
+			.prepare_test(TestAccount::Alex, H160::from_low_u64_be(1), input)
 			.expect_cost(expected)
 			.execute_returns(true);
+	});
+}
+
+#[test]
+fn a_message_over_128_kib_reverts() {
+	ExtBuilder::default().build().execute_with(|| {
+		let (pk, sk) = keypair(1);
+		let fits = vec![1u8; crate::MAX_MESSAGE_LEN as usize];
+		precompiles()
+			.prepare_test(TestAccount::Alex, H160::from_low_u64_be(1), call(pk.clone(), sign(&sk, &fits, CTX), &fits, CTX))
+			.execute_returns(true);
+		let too_long = vec![1u8; crate::MAX_MESSAGE_LEN as usize + 1];
+		precompiles()
+			.prepare_test(TestAccount::Alex, H160::from_low_u64_be(1), call(pk, sign(&sk, &too_long, CTX), &too_long, CTX))
+			.execute_reverts(|_| true);
 	});
 }
 

@@ -189,6 +189,8 @@ payment-math = { workspace = true, features = ["std"] }
 fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
 sp-keystore = { workspace = true, features = ["std"] }
 ethereum = { workspace = true, features = ["std"] }
+# Calls the EVM precompiles end to end (MockHandle).
+precompile-utils = { workspace = true, features = ["std", "testing"] }
 
 [features]
 runtime-benchmarks = [

@@ -789,19 +789,56 @@ mod ocw {
 /// measured verify cost at this runtime's gas price for weight.
 #[test]
 fn mldsa65_precompile_is_registered_and_priced() {
-	use pallet_evm::{IsPrecompileResult, PrecompileSet};
-	use pallet_evm_precompile_verify_mldsa65_signature::verify_gas;
+	use pallet_evm::{GasWeightMapping, IsPrecompileResult, PrecompileSet};
+	use pallet_evm_precompile_verify_mldsa65_signature::{ref_time_per_gas, verify_gas, MlDsa65PrecompileCall};
+	use precompile_utils::testing::PrecompileTesterExt;
 	sp_io::TestExternalities::default().execute_with(|| {
 		let set = precompiles::HipiusPrecompiles::<Runtime>::new();
 		let at = |n: u64| set.is_precompile(sp_core::H160::from_low_u64_be(n), u64::MAX);
 		assert!(matches!(at(2087), IsPrecompileResult::Answer { is_precompile: true, .. }));
 		assert!(matches!(at(2088), IsPrecompileResult::Answer { is_precompile: false, .. }));
 
-		// 913 µs (benchmarked decode + verify) / 25,000 ps per gas.
-		assert_eq!(verify_gas::<Runtime>(0), 36_520);
-		// A worst-case verify still fits many times in a block's EVM gas.
+		// Whatever the gas-to-weight mapping, the gas charged is worth at least the verify's
+		// weight, so EVM verifies can't run uncounted.
+		// (Gas on top of other gas: the mapping's slope, not counting any fixed base.)
+		let mapping = |gas: u64| <Runtime as pallet_evm::Config>::GasWeightMapping::gas_to_weight(gas, true).ref_time();
+		let weight_of = |gas: u64| mapping(2 * gas) - mapping(gas);
+		for len in [0usize, 5_604, 200_000] {
+			let ps = pallet_pq_keys::VERIFY_BASE_PS + pallet_pq_keys::VERIFY_PER_BYTE_PS * len as u64;
+			assert!(weight_of(verify_gas::<Runtime>(len)) >= ps, "{len} bytes");
+		}
 		let block_gas = frontier_evm::BlockGasLimit::get().low_u64();
-		assert!(verify_gas::<Runtime>(100_000) < block_gas / 100);
+		if ref_time_per_gas::<Runtime>() == hippius_primitives::evm::WEIGHT_PER_GAS {
+			// With #103's mapping: 913 µs (benchmarked decode + verify) / 25,000 ps per gas,
+			// and a worst-case verify still fits many times in a block's EVM gas.
+			assert_eq!(verify_gas::<Runtime>(0), 36_520);
+			assert!(verify_gas::<Runtime>(200_000) < block_gas / 100);
+		} else {
+			// Without it (1 gas = 1 ps), a verify costs more gas than a block has.
+			assert!(verify_gas::<Runtime>(0) > block_gas);
+		}
+
+		// End to end through the runtime's precompile set.
+		let key = PqKey::new(1);
+		let (msg, ctx) = (b"pay 10 to bob".to_vec(), b"my-dapp/v1".to_vec());
+		let call = |sig: Vec<u8>| -> Vec<u8> {
+			MlDsa65PrecompileCall::<Runtime>::verify {
+				public_key: key.1.clone().into(),
+				signature: sig.into(),
+				message: msg.clone().into(),
+				context: ctx.clone().into(),
+			}
+			.into()
+		};
+		let (from, to) = (sp_core::H160::from_low_u64_be(1), sp_core::H160::from_low_u64_be(2087));
+		let good = call(key.sign(&msg, &ctx));
+		let cost = verify_gas::<Runtime>(good.len());
+		set.prepare_test(from, to, good).with_target_gas(Some(cost)).expect_cost(cost).execute_returns(true);
+		let bad = call(PqKey::new(2).sign(&msg, &ctx));
+		set.prepare_test(from, to, bad.clone()).with_target_gas(Some(cost)).execute_returns(false);
+		set.prepare_test(from, to, bad)
+			.with_target_gas(Some(cost - 1))
+			.execute_error(fp_evm::ExitError::OutOfGas);
 	});
 }
 
