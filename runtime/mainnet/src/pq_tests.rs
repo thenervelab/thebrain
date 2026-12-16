@@ -847,3 +847,19 @@ fn the_freeze_also_stops_ethereum_transactions() {
 		assert_eq!(xt().check(&ctx).err(), Some(sp_runtime::transaction_validity::InvalidTransaction::BadProof.into()));
 	});
 }
+
+#[test]
+fn offchain_transactions_expire_before_the_next_report() {
+	use frame_support::traits::Get;
+	let shortest = [
+		<<Runtime as pallet_bittensor::Config>::BittensorCallSubmission as Get<u32>>::get(),
+		<<Runtime as pallet_execution_unit::Config>::BlockCheckInterval as Get<u32>>::get(),
+	]
+	.into_iter()
+	.min()
+	.unwrap() as u64;
+	assert!(crate::OCW_TX_MORTALITY < shortest);
+	// A valid mortal era: a power of two from 4 up to BlockHashCount.
+	assert!(crate::OCW_TX_MORTALITY.is_power_of_two() && crate::OCW_TX_MORTALITY >= 4);
+	assert!(crate::OCW_TX_MORTALITY <= BlockHashCount::get() as u64);
+}

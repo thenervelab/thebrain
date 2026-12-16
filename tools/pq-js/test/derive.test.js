@@ -14,16 +14,16 @@ const VECTORS = [
 ];
 
 test('PQ seeds match the shared vectors', () => {
-  for (const [suri, seed] of VECTORS) assert.equal(u8aToHex(pqSeedFromSuri(suri)), seed, suri);
+  for (const [suri, seed] of VECTORS) assert.equal(u8aToHex(pqSeedFromSuri(suri, { type: 'sr25519' })), seed, suri);
 });
 
 test('each path and password gives a different key', () => {
-  const seeds = new Set(VECTORS.map(([s]) => u8aToHex(pqSeedFromSuri(s))));
+  const seeds = new Set(VECTORS.map(([s]) => u8aToHex(pqSeedFromSuri(s, { type: 'sr25519' }))));
   assert.equal(seeds.size, VECTORS.length);
 });
 
 test('derived keys sign and verify with the transaction context', () => {
-  const k = derivePqKey('//Bob');
+  const k = derivePqKey('//Bob', { type: 'sr25519' });
   assert.equal(k.publicKey.length, 1952);
   const msg = new Uint8Array(1000).fill(7); // over 256 bytes: signed whole, never hashed
   const sig = ml_dsa65.sign(msg, k.secretKey, { context: TX_CONTEXT });
@@ -33,7 +33,7 @@ test('derived keys sign and verify with the transaction context', () => {
 });
 
 test('invalid secret URIs are rejected', () => {
-  assert.throws(() => pqSeedFromSuri('not a real mnemonic phrase at all'));
+  assert.throws(() => pqSeedFromSuri('not a real mnemonic phrase at all', { type: 'sr25519' }));
 });
 
 test('random keys restore from their 32-byte backup', async () => {
@@ -47,6 +47,8 @@ test('random keys restore from their 32-byte backup', async () => {
 
 test('ecdsa accounts get no deterministic PQ key', () => {
   assert.throws(() => pqSeedFromSuri('//Alice', { type: 'ecdsa' }), /randomPqKey/);
+  // The type is required: no silent sr25519 default.
+  assert.throws(() => derivePqKey('//Alice'), /key type/);
   assert.throws(() => derivePqKey('//Alice', { type: 'ethereum' }), /randomPqKey/);
-  assert.equal(u8aToHex(pqSeedFromSuri('//Alice', { type: 'ed25519' })), u8aToHex(pqSeedFromSuri('//Alice')));
+  assert.equal(u8aToHex(pqSeedFromSuri('//Alice', { type: 'ed25519' })), u8aToHex(pqSeedFromSuri('//Alice', { type: 'sr25519' })));
 });

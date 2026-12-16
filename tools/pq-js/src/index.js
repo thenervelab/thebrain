@@ -1,6 +1,6 @@
 // Post-quantum keys and a polkadot.js signer for Hippius accounts.
 //
-// - derivePqKey(suri)        ML-DSA-65 key from the same secret URI (mnemonic, //path, ///password)
+// - derivePqKey(suri, {type}) ML-DSA-65 key from the same secret URI (mnemonic, //path, ///password)
 //                            that controls the sr25519 account, so users keep one backup.
 // - bindPqKey(api, pair, k)  bind that key to the account (signed with its sr25519 key, once).
 // - PqSigner                 a polkadot.js `Signer`: `tx.signAndSend(address, { signer })`.
@@ -43,7 +43,11 @@ function miniSecret(phrase, password = '') {
  * sr25519 learns the expanded signing scalar, not the seed behind it), so this key stays safe
  * when the classical one doesn't. Each derivation path gets its own PQ key.
  */
-export function pqSeedFromSuri(suri, { type = 'sr25519' } = {}) {
+export function pqSeedFromSuri(suri, { type } = {}) {
+  // Required, so an ecdsa caller can't fall into the sr25519 default.
+  if (type === undefined) {
+    throw new Error("pass the account's key type: derivePqKey(suri, { type: pair.type })");
+  }
   // For an ecdsa account the mini-secret IS the secp256k1 secret key (at the root), so breaking
   // the classical key would give away this seed: use randomPqKey() for those.
   if (type !== 'sr25519' && type !== 'ed25519') {
