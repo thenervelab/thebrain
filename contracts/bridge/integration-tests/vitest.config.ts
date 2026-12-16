@@ -7,12 +7,9 @@ export default defineConfig({
     testTimeout: 120000,
     hookTimeout: 300000,
     pool: 'forks',
-    poolOptions: {
-      forks: {
-        singleFork: true,
-        isolate: false,
-      },
-    },
+    // Vitest 4 replaced poolOptions.forks.singleFork with these two.
+    maxWorkers: 1,
+    isolate: false,
     include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}'],
     exclude: ['node_modules', 'dist'],
     reporters: ['verbose'],
