@@ -24,6 +24,8 @@ seed         = blake2b-256("hippius/pq/keygen/v1" ‖ mini_secret ‖ junction_1
 - Hard and soft junctions both give independent keys. There is no public derivation.
 - Public key: 1,952 bytes. Signature: 3,309 bytes.
 - An account with no seed phrase (imported only from a JSON keystore) uses a random 32-byte `seed`. That seed is then the backup the user has to keep.
+- **sr25519 and ed25519 accounts only.** Their signing scalar is a SHA-512 of the mini-secret, so breaking the classical key doesn't reveal the mini-secret. For an **ecdsa** account the mini-secret is the secp256k1 secret key itself (at the root), so breaking it would give away the PQ seed too. Wallets must not derive a PQ key for ecdsa (or Ethereum) accounts: use a random `seed` instead.
+- **Node accounts** (the `hips` keystore key of a validator or miner node) must stay bound to the key derived from their keystore secret URI. The node derives that key to sign its offchain transactions. If such an account is bound or rotated to any other key (for example a random one), the node can't sign its reports any more and stops sending them.
 
 **Test vectors** (`seed`, before KeyGen):
 

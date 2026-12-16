@@ -43,7 +43,12 @@ function miniSecret(phrase, password = '') {
  * sr25519 learns the expanded signing scalar, not the seed behind it), so this key stays safe
  * when the classical one doesn't. Each derivation path gets its own PQ key.
  */
-export function pqSeedFromSuri(suri) {
+export function pqSeedFromSuri(suri, { type = 'sr25519' } = {}) {
+  // For an ecdsa account the mini-secret IS the secp256k1 secret key (at the root), so breaking
+  // the classical key would give away this seed: use randomPqKey() for those.
+  if (type !== 'sr25519' && type !== 'ed25519') {
+    throw new Error(`no deterministic PQ key for ${type} accounts: use randomPqKey() and back up its seed`);
+  }
   // `//Alice` means the dev phrase + `//Alice`, as in polkadot.js Keyring and sp-core.
   const { phrase, password, path } = keyExtractSuri(suri.startsWith('//') ? `${DEV_PHRASE}${suri}` : suri);
   const secret = miniSecret(phrase, password);
@@ -51,9 +56,12 @@ export function pqSeedFromSuri(suri) {
   return blake2AsU8a(u8aConcat(KEYGEN_CONTEXT, secret, ...junctions), 256);
 }
 
-/** ML-DSA-65 key pair `{ publicKey (1952 B), secretKey }` for a secret URI. */
-export function derivePqKey(suri) {
-  return ml_dsa65.keygen(pqSeedFromSuri(suri));
+/**
+ * ML-DSA-65 key pair `{ publicKey (1952 B), secretKey }` for a secret URI. Pass the account's
+ * key type (`{ type: pair.type }`): ecdsa accounts are refused (see pqSeedFromSuri).
+ */
+export function derivePqKey(suri, options) {
+  return ml_dsa65.keygen(pqSeedFromSuri(suri, options));
 }
 
 /**
@@ -114,6 +122,10 @@ export function sendAndWait(tx, account, options = {}) {
   return new Promise((resolve, reject) => {
     let unsub;
     tx.signAndSend(account, options, ({ status, dispatchError }) => {
+      if (status.isDropped || status.isInvalid || status.isUsurped) {
+        unsub?.();
+        return reject(new Error(`transaction ${status.type}`));
+      }
       if (!status.isInBlock) return;
       unsub?.();
       if (!dispatchError) return resolve(status.asInBlock.toHex());
