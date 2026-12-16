@@ -103,11 +103,17 @@ fn bind(who: &AccountId, key: &PqKey) {
 		let _ = Balances::make_free_balance_be(who, 10 * PqBindDeposit::get());
 	}
 	let proof = key.sign(&PqKeys::bind_message(who), pallet_pq_keys::BIND_CONTEXT);
+	signs(who);
 	assert_ok!(PqKeys::bind_pq_key(
 		RuntimeOrigin::signed(who.clone()),
 		key.1.clone().try_into().unwrap(),
 		proof.try_into().unwrap(),
 	));
+}
+
+/// What `CheckSender` records while `who`'s own extrinsic is dispatched.
+fn signs(who: &AccountId) {
+	pallet_pq_keys::ExtrinsicSigner::<Runtime>::put(who);
 }
 
 fn alice() -> (sr25519::Pair, AccountId) {
@@ -186,6 +192,7 @@ fn bind_requires_proof_of_possession_and_is_one_shot() {
 		let key = PqKey::new(2);
 		// Proof signed by a different key.
 		let bad = PqKey::new(3).sign(&PqKeys::bind_message(&who), pallet_pq_keys::BIND_CONTEXT);
+		signs(&who);
 		assert!(PqKeys::bind_pq_key(
 			RuntimeOrigin::signed(who.clone()),
 			key.1.clone().try_into().unwrap(),
@@ -489,6 +496,7 @@ fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 		let poor = account(20);
 		let _ = Balances::make_free_balance_be(&poor, PqBindDeposit::get() / 2);
 		let (pk, proof) = proof_for(&poor, &PqKey::new(1));
+		signs(&poor);
 		assert!(PqKeys::bind_pq_key(RuntimeOrigin::signed(poor.clone()), pk, proof).is_err());
 		assert!(!PqKeys::is_bound(&poor));
 		assert_eq!(held(&poor), 0);
@@ -498,6 +506,7 @@ fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 		fund(&who);
 		let free = Balances::free_balance(&who);
 		let (pk, proof) = proof_for(&who, &PqKey::new(1));
+		signs(&who);
 		assert_ok!(PqKeys::bind_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof));
 		assert_eq!(held(&who), PqBindDeposit::get());
 		assert_eq!(Balances::free_balance(&who), free - PqBindDeposit::get());
@@ -604,6 +613,46 @@ mod ocw {
 	}
 
 	#[test]
+	fn auto_bind_needs_the_accounts_own_authorization() {
+		use pallet_pq_keys::ocw::{auto_bind_key, auto_bind_message};
+		let (mut ext, who, _) = ocw_ext();
+		let (pool, state) = sp_core::offchain::testing::TestTransactionPoolExt::new();
+		ext.register_extension(sp_core::offchain::TransactionPoolExt::new(pool));
+		ext.execute_with(|| {
+			fund(&who);
+			let bob = sr25519::Pair::from_string("//Bob", None).unwrap();
+			let auth = |seed_suri: &str| {
+				let pk = public_from_seed(&pq_seed_from_suri(seed_suri).unwrap());
+				bob.sign(&auto_bind_message(who.as_ref(), &pk)).0.to_vec()
+			};
+			let run = |block: u64| PqKeys::ocw_auto_bind(block);
+
+			// A seed but no authorization (what the unsafe RPC alone could set up): nothing.
+			node_writes_seed(&who, "//Bob");
+			run(10);
+			assert!(state.read().transactions.is_empty());
+
+			// An authorization by another key: nothing.
+			let other = sr25519::Pair::from_string("//Eve", None).unwrap();
+			let pk = public_from_seed(&pq_seed_from_suri("//Bob").unwrap());
+			let forged = other.sign(&auto_bind_message(who.as_ref(), &pk)).0;
+			sp_io::offchain::local_storage_set(StorageKind::PERSISTENT, &auto_bind_key(who.as_ref()), &forged);
+			run(20);
+			assert!(state.read().transactions.is_empty());
+
+			// The account's authorization for another PQ key than the stored seed's: nothing.
+			sp_io::offchain::local_storage_set(StorageKind::PERSISTENT, &auto_bind_key(who.as_ref()), &auth("//Charlie"));
+			run(30);
+			assert!(state.read().transactions.is_empty());
+
+			// The account's own authorization for its seed: the bind is submitted.
+			sp_io::offchain::local_storage_set(StorageKind::PERSISTENT, &auto_bind_key(who.as_ref()), &auth("//Bob"));
+			run(40);
+			assert_eq!(state.read().transactions.len(), 1);
+		});
+	}
+
+	#[test]
 	fn ocw_refuses_to_sign_for_a_bound_account_without_the_matching_pq_key() {
 		if !METADATA_HASH_SET {
 			eprintln!("skipped: set RUNTIME_METADATA_HASH at compile time (see above)");
@@ -647,10 +696,73 @@ fn mldsa65_precompile_is_registered_and_priced() {
 		assert!(matches!(at(2087), IsPrecompileResult::Answer { is_precompile: true, .. }));
 		assert!(matches!(at(2088), IsPrecompileResult::Answer { is_precompile: false, .. }));
 
-		// 511.6 µs / 25,000 ps per gas, rounded up.
-		assert_eq!(verify_gas::<Runtime>(0), 20_464);
+		// 913 µs (benchmarked decode + verify) / 25,000 ps per gas.
+		assert_eq!(verify_gas::<Runtime>(0), 36_520);
 		// A worst-case verify still fits many times in a block's EVM gas.
 		let block_gas = frontier_evm::BlockGasLimit::get().low_u64();
 		assert!(verify_gas::<Runtime>(100_000) < block_gas / 100);
+	});
+}
+
+#[test]
+fn only_the_extrinsic_signer_can_bind_itself() {
+	ext().execute_with(|| {
+		// A bound account whose Any proxy is a keyless or classically controlled account.
+		let real = account(40);
+		let delegate = account(41);
+		let controller = account(42);
+		for who in [&real, &delegate, &controller] {
+			let _ = Balances::make_free_balance_be(who, 10 * PqBindDeposit::get());
+		}
+		// `controller` (classical key) controls `delegate` through a proxy, like a pure proxy.
+		assert_ok!(Proxy::add_proxy(RuntimeOrigin::signed(delegate.clone()), MultiAddress::Id(controller.clone()), ProxyType::Any, 0));
+		let key = PqKey::new(7);
+		let proof = key.sign(&PqKeys::bind_message(&delegate), pallet_pq_keys::BIND_CONTEXT);
+		let bind_call = RuntimeCall::PqKeys(pallet_pq_keys::Call::bind_pq_key {
+			public: key.1.clone().try_into().unwrap(),
+			proof: proof.try_into().unwrap(),
+		});
+
+		// Through the proxy, the bind is refused: `controller` signed, not `delegate`.
+		signs(&controller);
+		assert_ok!(Proxy::proxy(
+			RuntimeOrigin::signed(controller.clone()),
+			MultiAddress::Id(delegate.clone()),
+			None,
+			Box::new(bind_call.clone()),
+		));
+		System::assert_last_event(
+			pallet_proxy::Event::ProxyExecuted {
+				result: Err(pallet_pq_keys::Error::<Runtime>::NotDirectSigner.into()),
+			}
+			.into(),
+		);
+		assert!(!PqKeys::is_bound(&delegate));
+		// With no signer recorded (EVM dispatch, unsigned), too.
+		pallet_pq_keys::ExtrinsicSigner::<Runtime>::kill();
+		assert_noop!(
+			bind_call.clone().dispatch(RuntimeOrigin::signed(delegate.clone())),
+			pallet_pq_keys::Error::<Runtime>::NotDirectSigner
+		);
+
+		// Through a real extrinsic it works, and the signer isn't left behind.
+		let xt = signed_xt(&delegate, bind_call, 0, By::Sr(&sr25519::Pair::from_seed(&[41; 32])));
+		assert_ok!(Executive::apply_extrinsic(xt).expect("valid"));
+		assert!(PqKeys::is_bound(&delegate));
+		assert_eq!(pallet_pq_keys::ExtrinsicSigner::<Runtime>::get(), None);
+	});
+}
+
+#[test]
+fn the_freeze_also_stops_ethereum_transactions() {
+	// EIP-155's example: a valid legacy transaction signed with secp256k1.
+	let raw = hex_literal::hex!("f86c098504a817c800825208943535353535353535353535353535353535353535880de0b6b3a76400008025a028ef61340bd939bc2195fe537567866003e1a15d3c71ff63e1590620aa636276a067cbe9d8997f761aecb703304b3800ccf555c9f3dc64214b297fb1966a3b6d83");
+	let transaction = <ethereum::TransactionV2 as ethereum::EnvelopedDecodable>::decode(&raw).unwrap();
+	let xt = || UncheckedExtrinsic::new_unsigned(RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction: transaction.clone() }));
+	ext().execute_with(|| {
+		let ctx = frame_system::ChainContext::<Runtime>::default();
+		assert!(xt().check(&ctx).is_ok());
+		pallet_pq_keys::ClassicalFrozen::<Runtime>::put(true);
+		assert_eq!(xt().check(&ctx).err(), Some(sp_runtime::transaction_validity::InvalidTransaction::BadProof.into()));
 	});
 }

@@ -133,9 +133,9 @@ fn charges_the_measured_verify_cost() {
 		let (pk, sk) = keypair(1);
 		let msg = vec![0x42u8; 10_000];
 		let expected = verify_gas::<Runtime>(msg.len() + CTX.len());
-		// 511.6 µs base at 25,000 ps per gas, plus ~0.42 gas per signed byte.
-		assert_eq!(verify_gas::<Runtime>(0), 20_464);
-		assert_eq!(expected, (511_600_000u64 + 10_490 * 10_010).div_ceil(25_000));
+		// 913 µs base at 25,000 ps per gas, plus ~0.42 gas per signed byte.
+		assert_eq!(verify_gas::<Runtime>(0), 36_520);
+		assert_eq!(expected, (913_000_000u64 + 10_490 * 10_010).div_ceil(25_000));
 		precompiles()
 			.prepare_test(TestAccount::Alex, H160::from_low_u64_be(1), call(pk, sign(&sk, &msg, CTX), &msg, CTX))
 			.expect_cost(expected)

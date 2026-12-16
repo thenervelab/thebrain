@@ -74,7 +74,8 @@ impl Verify for ExtrinsicSignature {
 /// bound one too may act for it through `pallet_proxy`. Otherwise breaking a classical
 /// delegate's key would still give control of the account.
 ///
-/// Keyless delegates (multisig and pure-proxy accounts) can't bind, so they can't act for a
+/// Keyless delegates (multisig, pure-proxy and EVM-mapped accounts) can't bind: `bind_pq_key`
+/// must be signed by the binding account itself (`ExtrinsicSigner`), so they can't act for a
 /// bound account either. The account's own PQ-signed calls (`remove_proxies` etc.) still work.
 pub struct PqDelegateRule;
 
