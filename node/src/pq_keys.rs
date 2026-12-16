@@ -26,20 +26,34 @@ use sp_core::{
 	offchain::{OffchainStorage, STORAGE_PREFIX},
 	sr25519, Pair,
 };
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 /// File-name prefix of `hips` keys in a file keystore: hex(key type) followed by hex(public key).
 const HIPS_PREFIX: &str = "68697073";
 
-pub async fn run<S: OffchainStorage>(keystore: PathBuf, password: Option<SecretString>, mut db: S, auto_bind: bool) {
+/// Syncs once right away, so offchain workers started after this see the current seeds and
+/// auto-bind authorizations (and none left over from a run with `--pq-auto-bind`), then returns
+/// the task that rescans every minute.
+pub fn start<S: OffchainStorage + 'static>(
+	keystore: PathBuf,
+	password: Option<SecretString>,
+	mut db: S,
+	auto_bind: bool,
+) -> impl std::future::Future<Output = ()> + Send
+where
+	S: Send,
+{
 	db.remove(STORAGE_PREFIX, LEGACY_AUTO_BIND_KEY);
 	if auto_bind {
 		log::info!(target: "pq-keys", "PQ auto-bind is on: unbound keystore accounts will bind their PQ key");
 	}
-	let password = password.as_ref().map(|p| p.expose_secret().as_str());
-	loop {
-		sync(&keystore, password, &mut db, auto_bind);
-		futures_timer::Delay::new(Duration::from_secs(60)).await;
+	let pw = password.as_ref().map(|p| p.expose_secret().to_string());
+	let mut accounts = sync(&keystore, pw.as_deref(), &mut db, auto_bind, &BTreeSet::new());
+	async move {
+		loop {
+			futures_timer::Delay::new(Duration::from_secs(60)).await;
+			accounts = sync(&keystore, pw.as_deref(), &mut db, auto_bind, &accounts);
+		}
 	}
 }
 
@@ -52,8 +66,19 @@ fn effective_suri(suri: &str, password: Option<&str>) -> String {
 	}
 }
 
-fn sync<S: OffchainStorage>(keystore: &PathBuf, password: Option<&str>, db: &mut S, auto_bind: bool) {
-	let Ok(entries) = std::fs::read_dir(keystore) else { return };
+/// Writes the seed (and auto-bind authorization) of each `hips` account in the keystore, and
+/// drops what's left of accounts in `previous` that are gone, and `hipq` keys nothing uses.
+/// Returns the accounts it wrote.
+fn sync<S: OffchainStorage>(
+	keystore: &PathBuf,
+	password: Option<&str>,
+	db: &mut S,
+	auto_bind: bool,
+	previous: &BTreeSet<[u8; 32]>,
+) -> BTreeSet<[u8; 32]> {
+	let mut accounts = BTreeSet::new();
+	let mut wrap_keys = BTreeSet::new();
+	let Ok(entries) = std::fs::read_dir(keystore) else { return previous.clone() };
 	for entry in entries.flatten() {
 		let name = entry.file_name().to_string_lossy().into_owned();
 		let Some(public_hex) = name.strip_prefix(HIPS_PREFIX) else { continue };
@@ -84,6 +109,8 @@ fn sync<S: OffchainStorage>(keystore: &PathBuf, password: Option<&str>, db: &mut
 			log::warn!(target: "pq-keys", "{account}: can't store the PQ wrapping key in the keystore: {e}");
 			continue;
 		}
+		wrap_keys.insert(wrap_key_file(&entry));
+		accounts.insert(public);
 		let key = seed_key(&public);
 		if db.get(STORAGE_PREFIX, &key).as_deref() != Some(&entry.value[..]) {
 			db.set(STORAGE_PREFIX, &key, &entry.value);
@@ -97,24 +124,53 @@ fn sync<S: OffchainStorage>(keystore: &PathBuf, password: Option<&str>, db: &mut
 			db.remove(STORAGE_PREFIX, &auth_key);
 		}
 	}
+	for gone in previous.difference(&accounts) {
+		db.remove(STORAGE_PREFIX, &seed_key(gone));
+		db.remove(STORAGE_PREFIX, &auto_bind_key(gone));
+		log::info!(target: "pq-keys", "{}: no longer in the keystore, PQ key removed", AccountId32::from(*gone).to_ss58check());
+	}
+	remove_unused_wrap_keys(keystore, &wrap_keys);
+	accounts
+}
+
+/// File name of a seed-wrapping key in the file keystore: hex(key type) ‖ hex(public key).
+fn wrap_key_file(entry: &pallet_pq_keys::ocw::NodeSeedEntry) -> String {
+	format!("{}{}", hex::encode(WRAP_KEY_TYPE.0), hex::encode(entry.wrap_public.as_ref() as &[u8]))
+}
+
+/// Removes `hipq` keys (only ever written by this) that no keystore account uses any more.
+fn remove_unused_wrap_keys(keystore: &PathBuf, used: &BTreeSet<String>) {
+	let prefix = hex::encode(WRAP_KEY_TYPE.0);
+	let Ok(entries) = std::fs::read_dir(keystore) else { return };
+	for entry in entries.flatten() {
+		let name = entry.file_name().to_string_lossy().into_owned();
+		if name.starts_with(&prefix) && !used.contains(&name) {
+			let _ = std::fs::remove_file(entry.path());
+		}
+	}
 }
 
 /// Adds the seed-wrapping key to the file keystore, the way `author_insertKey` stores a key:
 /// file name hex(key type) ‖ hex(public key), content the secret URI as a JSON string.
 fn write_wrap_key(keystore: &PathBuf, entry: &pallet_pq_keys::ocw::NodeSeedEntry) -> std::io::Result<()> {
 	use std::io::Write;
-	let name = format!("{}{}", hex::encode(WRAP_KEY_TYPE.0), hex::encode(entry.wrap_public.as_ref() as &[u8]));
-	let path = keystore.join(name);
-	if path.exists() {
+	let name = wrap_key_file(entry);
+	let path = keystore.join(&name);
+	let content = serde_json::to_string(&entry.wrap_suri).expect("a string serializes; qed");
+	if std::fs::read_to_string(&path).map_or(false, |c| c == content) {
 		return Ok(());
 	}
+	// Written whole to a temporary file (no `hipq` prefix, so the keystore ignores it), then
+	// renamed: a crash can't leave a truncated key behind.
+	let tmp = keystore.join(format!(".{name}.tmp"));
 	let mut options = std::fs::OpenOptions::new();
-	options.write(true).create_new(true);
+	options.write(true).create(true).truncate(true);
 	#[cfg(unix)]
 	std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-	let mut file = options.open(&path)?;
-	file.write_all(serde_json::to_string(&entry.wrap_suri).expect("a string serializes; qed").as_bytes())?;
-	file.sync_all()
+	let mut file = options.open(&tmp)?;
+	file.write_all(content.as_bytes())?;
+	file.sync_all()?;
+	std::fs::rename(&tmp, &path)
 }
 
 #[cfg(test)]

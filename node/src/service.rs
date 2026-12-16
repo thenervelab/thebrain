@@ -432,6 +432,18 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 	let prometheus_registry = config.prometheus_registry().cloned();
 
 	if config.offchain_worker.enabled {
+		// PQ keys for offchain workers (Phase 5): derived from the keystore's `hips` entries.
+		// The first sync runs before the offchain workers start, so they never see stale state.
+		if let (sc_service::config::KeystoreConfig::Path { path, password }, Some(db)) =
+			(&config.keystore, backend.offchain_storage())
+		{
+			task_manager.spawn_handle().spawn(
+				"pq-ocw-keys",
+				None,
+				crate::pq_keys::start(path.clone(), password.clone(), db, pq_auto_bind),
+			);
+		}
+
 		task_manager.spawn_handle().spawn(
 			"offchain-workers-runner",
 			"offchain-work",
@@ -450,17 +462,6 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 			.run(client.clone(), task_manager.spawn_handle())
 			.boxed(),
 		);
-
-		// PQ keys for offchain workers (Phase 5): derived from the keystore's `hips` entries.
-		if let (sc_service::config::KeystoreConfig::Path { path, password }, Some(db)) =
-			(&config.keystore, backend.offchain_storage())
-		{
-			task_manager.spawn_handle().spawn(
-				"pq-ocw-keys",
-				None,
-				crate::pq_keys::run(path.clone(), password.clone(), db, pq_auto_bind),
-			);
-		}
 
 		// Store the PeerId in offchain storage
 		let local_peer_id: PeerId = network.local_peer_id();
