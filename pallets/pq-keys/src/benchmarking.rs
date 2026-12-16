@@ -48,6 +48,7 @@ mod benchmarks {
 		let deposit = T::BindDeposit::get();
 		T::Currency::set_balance(&who, deposit.saturating_mul(10u32.into()).saturating_add(T::Currency::minimum_balance()));
 		let (pk, proof) = key_and_proof::<T>(1, &who);
+		ExtrinsicSigner::<T>::put(&who);
 
 		#[extrinsic_call]
 		_(RawOrigin::Signed(who.clone()), pk, proof);

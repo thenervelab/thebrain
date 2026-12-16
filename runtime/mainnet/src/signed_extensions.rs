@@ -94,6 +94,18 @@ where
 			}
 			frame_system::Pallet::<T>::register_extra_weight_unchecked(verify, info.class);
 		}
+		pallet_pq_keys::ExtrinsicSigner::<T>::put(who);
+		Ok(())
+	}
+
+	fn post_dispatch(
+		_pre: Option<Self::Pre>,
+		_info: &DispatchInfoOf<Self::Call>,
+		_post_info: &sp_runtime::traits::PostDispatchInfoOf<Self::Call>,
+		_len: usize,
+		_result: &sp_runtime::DispatchResult,
+	) -> Result<(), TransactionValidityError> {
+		pallet_pq_keys::ExtrinsicSigner::<T>::kill();
 		Ok(())
 	}
 
