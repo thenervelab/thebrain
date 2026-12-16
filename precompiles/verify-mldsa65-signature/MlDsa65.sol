@@ -5,7 +5,8 @@ address constant ML_DSA_65_ADDRESS = 0x0000000000000000000000000000000000000827;
 
 /**
  * @title Verify ML-DSA-65 (FIPS 204) post-quantum signatures.
- * @dev Costs about 20,500 gas per call plus 1 gas per 2.4 bytes of message.
+ * @dev Costs about 36,520 gas per call plus 1 gas per 2.4 bytes of message + context
+ *      (`verify_gas` in the precompile crate).
  */
 interface IMlDsa65 {
     /**
