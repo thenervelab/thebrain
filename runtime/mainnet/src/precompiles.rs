@@ -95,16 +95,21 @@ struct ScaledHandle<'a, H> {
 }
 
 impl<H: fp_evm::PrecompileHandle> fp_evm::PrecompileHandle for ScaledHandle<'_, H> {
+	/// Refused: the wrapped precompiles (5-9) never call out, and a nested call's gas would
+	/// not be scaled. Wrapping a precompile that does call out has to handle that first.
 	fn call(
 		&mut self,
-		to: sp_core::H160,
-		transfer: Option<fp_evm::Transfer>,
-		input: sp_std::vec::Vec<u8>,
-		gas_limit: Option<u64>,
-		is_static: bool,
-		context: &fp_evm::Context,
+		_to: sp_core::H160,
+		_transfer: Option<fp_evm::Transfer>,
+		_input: sp_std::vec::Vec<u8>,
+		_gas_limit: Option<u64>,
+		_is_static: bool,
+		_context: &fp_evm::Context,
 	) -> (fp_evm::ExitReason, sp_std::vec::Vec<u8>) {
-		self.inner.call(to, transfer, input, gas_limit, is_static, context)
+		(
+			fp_evm::ExitReason::Error(fp_evm::ExitError::Other("ScaleGas: nested calls are not supported".into())),
+			sp_std::vec::Vec::new(),
+		)
 	}
 	fn record_cost(&mut self, cost: u64) -> Result<(), fp_evm::ExitError> {
 		self.inner.record_cost(cost.saturating_mul(self.factor))

@@ -24,10 +24,7 @@ use sp_core::{crypto::ByteArray, H160, U256};
 use sp_runtime::{traits::BlakeTwo256, ConsensusEngineId, Permill};
 use sp_std::{marker::PhantomData, prelude::*};
 // Frontier
-use hippius_primitives::{
-	evm::WEIGHT_PER_GAS,
-	impl_proxy_type,
-};
+use hippius_primitives::evm::WEIGHT_PER_GAS;
 use pallet_ethereum::PostLogContent;
 use pallet_evm::HashedAddressMapping;
 use pallet_evm_precompileset_assets_erc20::AddressToAssetId;
@@ -69,8 +66,6 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
 		None
 	}
 }
-
-impl_proxy_type!();
 
 parameter_types! {
 	/// EVM gas limit: the most gas one Normal extrinsic can carry. An Ethereum transaction's
