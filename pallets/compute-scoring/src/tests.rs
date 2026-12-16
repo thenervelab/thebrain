@@ -3406,6 +3406,12 @@ mod review_b2 {
                 node_id,
                 [0xAB; 32],
             ));
+            // The ML-DSA-65 key too (#100): the old operator's audit VM
+            // must not keep signing aggregates for the node.
+            crate::pallet::AuditVmPqPubkeyByNode::<TestRuntime>::insert(
+                node_id,
+                pallet_pq_keys::PqPublicKey::try_from(vec![0xAB; 1952]).unwrap(),
+            );
             crate::pallet::LastAggregateHashByNode::<TestRuntime>::insert(node_id, [0xCD; 32]);
             // A non-terminal status row also follows the registration.
             MinerStatuses::<TestRuntime>::insert(
@@ -3420,6 +3426,10 @@ mod review_b2 {
             dereg_and_unbond(FAM, CHILD);
 
             assert_eq!(AuditVmPubkeyByNode::<TestRuntime>::get(node_id), None);
+            assert_eq!(
+                crate::pallet::AuditVmPqPubkeyByNode::<TestRuntime>::get(node_id),
+                None
+            );
             assert_eq!(
                 crate::pallet::LastAggregateHashByNode::<TestRuntime>::get(node_id),
                 None

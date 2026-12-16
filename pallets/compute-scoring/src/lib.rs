@@ -4268,6 +4268,7 @@ pub mod pallet {
             // the previous operator keep signing aggregates for a
             // machine that is no longer theirs.
             AuditVmPubkeyByNode::<T>::remove(reg.node_id);
+            AuditVmPqPubkeyByNode::<T>::remove(reg.node_id);
             LastAggregateHashByNode::<T>::remove(reg.node_id);
             // The status row follows the registration — EXCEPT the
             // terminal `Decommissioned`, which is a §24 tombstone and
