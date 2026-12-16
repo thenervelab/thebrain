@@ -82,3 +82,99 @@ fn frontier_curve25519_and_ed25519_precompiles_charge_validator_time() {
 	assert_eq!(PricedCurve25519ScalarMul::GAS, 13_600);
 	assert_eq!(PricedEd25519Verify::GAS, 12_000);
 }
+
+/// A precompile handle that only records gas, for running precompiles directly.
+struct GasHandle {
+	input: Vec<u8>,
+	gas: u64,
+	limit: Option<u64>,
+}
+
+impl fp_evm::PrecompileHandle for GasHandle {
+	fn call(
+		&mut self,
+		_: sp_core::H160,
+		_: Option<fp_evm::Transfer>,
+		_: Vec<u8>,
+		_: Option<u64>,
+		_: bool,
+		_: &fp_evm::Context,
+	) -> (fp_evm::ExitReason, Vec<u8>) {
+		unreachable!()
+	}
+	fn record_cost(&mut self, cost: u64) -> Result<(), fp_evm::ExitError> {
+		if self.limit.is_some_and(|l| self.gas + cost > l) {
+			return Err(fp_evm::ExitError::OutOfGas);
+		}
+		self.gas += cost;
+		Ok(())
+	}
+	fn record_external_cost(&mut self, _: Option<u64>, _: Option<u64>, _: Option<u64>) -> Result<(), fp_evm::ExitError> {
+		Ok(())
+	}
+	fn refund_external_cost(&mut self, _: Option<u64>, _: Option<u64>) {}
+	fn remaining_gas(&self) -> u64 {
+		self.limit.map_or(u64::MAX, |l| l - self.gas)
+	}
+	fn log(&mut self, _: sp_core::H160, _: Vec<sp_core::H256>, _: Vec<u8>) -> Result<(), fp_evm::ExitError> {
+		Ok(())
+	}
+	fn code_address(&self) -> sp_core::H160 {
+		Default::default()
+	}
+	fn input(&self) -> &[u8] {
+		&self.input
+	}
+	fn context(&self) -> &fp_evm::Context {
+		unreachable!()
+	}
+	fn is_static(&self) -> bool {
+		true
+	}
+	fn gas_limit(&self) -> Option<u64> {
+		self.limit
+	}
+}
+
+fn gas_of<P: fp_evm::Precompile>(input: Vec<u8>, limit: Option<u64>) -> Result<u64, ()> {
+	let mut h = GasHandle { input, gas: 0, limit };
+	P::execute(&mut h).map(|_| h.gas).map_err(|_| ())
+}
+
+#[test]
+fn ethereum_precompiles_charge_their_wasm_time() {
+	use crate::precompiles::*;
+	// bn128 add of two zero points: Istanbul's 150 gas, times 10.
+	assert_eq!(gas_of::<PricedBn128Add>(vec![0; 128], None), Ok(1_500));
+	// An empty pairing input: 45,000 base, times 17.
+	assert_eq!(gas_of::<PricedBn128Pairing>(vec![], None), Ok(765_000));
+	// blake2f, 12 rounds: 12 gas, times 10 (input: rounds, h, m, t, final flag).
+	let mut b = vec![0u8; 213];
+	b[3] = 12;
+	b[212] = 1;
+	assert_eq!(gas_of::<PricedBlake2F>(b, None), Ok(120));
+	// The scaled charge is checked against the real gas limit.
+	assert_eq!(gas_of::<PricedBn128Add>(vec![0; 128], Some(1_499)), Err(()));
+
+	// modexp 1^1 mod 1-byte: mc = 1, Frontier's 200 minimum, so 118 + 8 x 200.
+	let mut m = vec![0u8; 96];
+	for i in [31, 63, 95] {
+		m[i] = 1;
+	}
+	m.extend([2, 3, 5]);
+	assert_eq!(gas_of::<PricedModexp>(m, None), Ok(118 + 8 * 200));
+	// A 1024-byte modulus with exponent 2 (6.2 ms on the laptop) now costs ~2M gas, not 5,461.
+	let mut big = vec![0u8; 96];
+	big[30..32].copy_from_slice(&1024u16.to_be_bytes());
+	big[63] = 1;
+	big[94..96].copy_from_slice(&1024u16.to_be_bytes());
+	big.extend(vec![0xff; 1024]);
+	big.push(2);
+	big.extend(vec![0xff; 1024]);
+	let gas = gas_of::<PricedModexp>(big, None).unwrap();
+	assert!(gas > 1_900_000, "{gas}");
+	// Over-long lengths are left to Modexp, which rejects them.
+	let mut bad = vec![0u8; 96];
+	bad[30..32].copy_from_slice(&2048u16.to_be_bytes());
+	assert_eq!(PricedModexp::mult_complexity(&bad), None);
+}

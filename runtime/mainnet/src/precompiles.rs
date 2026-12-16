@@ -79,6 +79,127 @@ pub type PricedCurve25519ScalarMul =
 	ChargeValidatorTime<Curve25519ScalarMul, CURVE25519_SCALAR_MUL_PS>;
 pub type PricedEd25519Verify = ChargeValidatorTime<Ed25519Verify, ED25519_VERIFY_PS>;
 
+/// Runs precompile `P` with every gas charge it makes multiplied by `FACTOR` (and the gas it
+/// sees as available divided by it). For Frontier's Ethereum precompiles, whose gas schedules
+/// assume native speed but run in the Wasm runtime here.
+pub struct ScaleGas<P, const FACTOR: u64>(core::marker::PhantomData<P>);
+
+impl<P: fp_evm::Precompile, const FACTOR: u64> fp_evm::Precompile for ScaleGas<P, FACTOR> {
+	fn execute(handle: &mut impl fp_evm::PrecompileHandle) -> fp_evm::PrecompileResult {
+		P::execute(&mut ScaledHandle { inner: handle, factor: FACTOR })
+	}
+}
+
+struct ScaledHandle<'a, H> {
+	inner: &'a mut H,
+	factor: u64,
+}
+
+impl<H: fp_evm::PrecompileHandle> fp_evm::PrecompileHandle for ScaledHandle<'_, H> {
+	fn call(
+		&mut self,
+		to: sp_core::H160,
+		transfer: Option<fp_evm::Transfer>,
+		input: sp_std::vec::Vec<u8>,
+		gas_limit: Option<u64>,
+		is_static: bool,
+		context: &fp_evm::Context,
+	) -> (fp_evm::ExitReason, sp_std::vec::Vec<u8>) {
+		self.inner.call(to, transfer, input, gas_limit, is_static, context)
+	}
+	fn record_cost(&mut self, cost: u64) -> Result<(), fp_evm::ExitError> {
+		self.inner.record_cost(cost.saturating_mul(self.factor))
+	}
+	fn record_external_cost(
+		&mut self,
+		ref_time: Option<u64>,
+		proof_size: Option<u64>,
+		storage_growth: Option<u64>,
+	) -> Result<(), fp_evm::ExitError> {
+		self.inner.record_external_cost(ref_time, proof_size, storage_growth)
+	}
+	fn refund_external_cost(&mut self, ref_time: Option<u64>, proof_size: Option<u64>) {
+		self.inner.refund_external_cost(ref_time, proof_size)
+	}
+	fn remaining_gas(&self) -> u64 {
+		self.inner.remaining_gas() / self.factor
+	}
+	fn log(
+		&mut self,
+		address: sp_core::H160,
+		topics: sp_std::vec::Vec<sp_core::H256>,
+		data: sp_std::vec::Vec<u8>,
+	) -> Result<(), fp_evm::ExitError> {
+		self.inner.log(address, topics, data)
+	}
+	fn code_address(&self) -> sp_core::H160 {
+		self.inner.code_address()
+	}
+	fn input(&self) -> &[u8] {
+		self.inner.input()
+	}
+	fn context(&self) -> &fp_evm::Context {
+		self.inner.context()
+	}
+	fn is_static(&self) -> bool {
+		self.inner.is_static()
+	}
+	fn gas_limit(&self) -> Option<u64> {
+		self.inner.gas_limit().map(|g| g / self.factor)
+	}
+}
+
+// Frontier's Ethereum precompiles (5-9), timed in Wasm (wasmtime 8.0.1, Frontier's own crates and
+// test vectors) on a laptop and scaled 8x: field and big-number code ran up to 8.3x slower on the
+// testnet validator than on the same laptop. Each factor brings the worst measured vector's time
+// per gas charged to at most 25,000 ps (WeightPerGas). Harness: pq-patches/evm-verify-bench
+// (stdguest/stdrunner).
+/// 6: worst 30,046 ps per gas charged on the laptop.
+pub type PricedBn128Add = ScaleGas<Bn128Add, 10>;
+/// 7: worst 50,500 ps per gas.
+pub type PricedBn128Mul = ScaleGas<Bn128Mul, 17>;
+/// 8: worst 52,720 ps per gas.
+pub type PricedBn128Pairing = ScaleGas<Bn128Pairing, 17>;
+/// 9: worst 30,533 ps per gas.
+pub type PricedBlake2F = ScaleGas<Blake2F, 10>;
+
+/// Modexp's gas is mult_complexity x iterations / 3, but its Wasm time has a setup term in
+/// mult_complexity alone that the formula all but ignores (a 1024-byte modulus with exponent 2
+/// took 6.2 ms on the laptop for 5,461 gas). Laptop fit: 0.369 µs x mc + 0.0081 µs x mc x
+/// iterations. Scaled 8x: 118 gas per mc up front, and the iteration term at 8x Frontier's charge.
+pub const MODEXP_GAS_PER_MULT_COMPLEXITY: u64 = 118;
+pub const MODEXP_FACTOR: u64 = 8;
+
+pub struct PricedModexp;
+
+impl PricedModexp {
+	/// EIP-2565 mult_complexity from the input's base and modulus lengths, if both are within
+	/// Frontier's 1024-byte limit (otherwise Modexp itself rejects the input).
+	pub fn mult_complexity(input: &[u8]) -> Option<u64> {
+		let len_at = |at: usize| -> Option<u64> {
+			let mut word = [0u8; 32];
+			let end = input.len().min(at + 32);
+			if at < end {
+				word[..end - at].copy_from_slice(&input[at..end]);
+			}
+			let len = sp_core::U256::from_big_endian(&word);
+			(len <= sp_core::U256::from(1024u64)).then(|| len.low_u64())
+		};
+		let max_len = len_at(0)?.max(len_at(64)?);
+		let words = max_len.div_ceil(8);
+		Some(words * words)
+	}
+}
+
+impl fp_evm::Precompile for PricedModexp {
+	fn execute(handle: &mut impl fp_evm::PrecompileHandle) -> fp_evm::PrecompileResult {
+		if let Some(mc) = Self::mult_complexity(handle.input()) {
+			handle.record_cost(mc.saturating_mul(MODEXP_GAS_PER_MULT_COMPLEXITY))?;
+		}
+		<ScaleGas<Modexp, MODEXP_FACTOR> as fp_evm::Precompile>::execute(handle)
+	}
+}
+
 pub struct NativeErc20Metadata;
 
 /// ERC20 metadata for the native token.
@@ -120,11 +241,11 @@ pub type HipiusPrecompilesAt<R> = (
 	PrecompileAt<AddressU64<2>, Sha256, EthereumPrecompilesChecks>,
 	PrecompileAt<AddressU64<3>, Ripemd160, EthereumPrecompilesChecks>,
 	PrecompileAt<AddressU64<4>, Identity, EthereumPrecompilesChecks>,
-	PrecompileAt<AddressU64<5>, Modexp, EthereumPrecompilesChecks>,
-	PrecompileAt<AddressU64<6>, Bn128Add, EthereumPrecompilesChecks>,
-	PrecompileAt<AddressU64<7>, Bn128Mul, EthereumPrecompilesChecks>,
-	PrecompileAt<AddressU64<8>, Bn128Pairing, EthereumPrecompilesChecks>,
-	PrecompileAt<AddressU64<9>, Blake2F, EthereumPrecompilesChecks>,
+	PrecompileAt<AddressU64<5>, PricedModexp, EthereumPrecompilesChecks>,
+	PrecompileAt<AddressU64<6>, PricedBn128Add, EthereumPrecompilesChecks>,
+	PrecompileAt<AddressU64<7>, PricedBn128Mul, EthereumPrecompilesChecks>,
+	PrecompileAt<AddressU64<8>, PricedBn128Pairing, EthereumPrecompilesChecks>,
+	PrecompileAt<AddressU64<9>, PricedBlake2F, EthereumPrecompilesChecks>,
 	PrecompileAt<AddressU64<1024>, Sha3FIPS256, (CallableByContract, CallableByPrecompile)>,
 	PrecompileAt<AddressU64<1025>, Dispatch<R>, (CallableByContract, CallableByPrecompile)>,
 	PrecompileAt<AddressU64<1026>, ECRecoverPublicKey, (CallableByContract, CallableByPrecompile)>,
