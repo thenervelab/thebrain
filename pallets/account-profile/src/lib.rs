@@ -203,23 +203,7 @@ pub mod pallet {
 			let who = ensure_signed(origin)?;
 			ensure!(!item.is_empty() && item.len() <= crate::MAX_ITEM_LEN, Error::<T>::InvalidItemLength);
 
-			let main_account =
-				if let Some(primary) = pallet_arion::Pallet::<T>::get_primary_account(&who)? {
-					primary
-				} else {
-					who.clone()
-				};
-
-			// Check if the node is registered
-			let node_info =
-				pallet_registration::Pallet::<T>::get_registered_node_for_owner(&main_account)
-					.ok_or(Error::<T>::NodeNotRegistered)?;
-
-			// Verify the node type is Validator
-			ensure!(
-				node_info.node_type == pallet_registration::NodeType::Validator,
-				Error::<T>::InvalidNodeType
-			);
+			let fee = Self::ensure_validator_node(&who)?;
 			// Strip "0x" prefix if present
 			let stripped_item = Self::strip_prefix(item.clone());
 
@@ -233,7 +217,7 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::PublicItemSet(who.clone(), stripped_item));
-			Ok(crate::validator_fee(&who, &main_account).into())
+			Ok(fee.into())
 		}
 
 		/// Set a hex-encoded string in the private storage
@@ -243,23 +227,7 @@ pub mod pallet {
 			let who = ensure_signed(origin)?;
 			ensure!(!item.is_empty() && item.len() <= crate::MAX_ITEM_LEN, Error::<T>::InvalidItemLength);
 
-			let main_account =
-				if let Some(primary) = pallet_arion::Pallet::<T>::get_primary_account(&who)? {
-					primary
-				} else {
-					who.clone()
-				};
-
-			// Check if the node is registered
-			let node_info =
-				pallet_registration::Pallet::<T>::get_registered_node_for_owner(&main_account)
-					.ok_or(Error::<T>::NodeNotRegistered)?;
-
-			// Verify the node type is Validator
-			ensure!(
-				node_info.node_type == pallet_registration::NodeType::Validator,
-				Error::<T>::InvalidNodeType
-			);
+			let fee = Self::ensure_validator_node(&who)?;
 
 			// Strip "0x" prefix if present
 			let stripped_item = Self::strip_prefix(item.clone());
@@ -274,7 +242,7 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::PrivateItemSet(who.clone(), stripped_item));
-			Ok(crate::validator_fee(&who, &main_account).into())
+			Ok(fee.into())
 		}
 
 		/// Set a unique username for the user
@@ -567,7 +535,8 @@ pub mod pallet {
 			H256::from(sp_io::hashing::blake2_256(data))
 		}
 
-		/// `who` (or the main account it is a proxy of) owns a registered Validator node.
+		/// `who` (or the main account it is a proxy of) owns a registered Validator node. For
+		/// calls that write `who`'s own items or username. Returns the fee: see [`Self::own_call_fee`].
 		fn ensure_validator_node(who: &T::AccountId) -> Result<Pays, DispatchError> {
 			let main_account = pallet_arion::Pallet::<T>::get_primary_account(who)?
 				.unwrap_or_else(|| who.clone());
@@ -578,7 +547,24 @@ pub mod pallet {
 				node_info.node_type == pallet_registration::NodeType::Validator,
 				Error::<T>::InvalidNodeType
 			);
-			Ok(crate::validator_fee(who, &main_account))
+			Ok(Self::own_call_fee(who, &main_account))
+		}
+
+		/// The fee for a call `who` makes for itself, where `main_account` is the account
+		/// `get_primary_account` found for it (any proxy type, any delay). Refunded only if `who`
+		/// is a trusted validator, or holds an unrestricted, undelayed proxy of the trusted
+		/// validator `main_account` (the rule [`Self::ensure_key_admin`] uses): being listed as
+		/// some delegate of a trusted validator is not enough.
+		fn own_call_fee(who: &T::AccountId, main_account: &T::AccountId) -> Pays {
+			if pallet_utils::is_trusted_validator(who)
+				|| (main_account != who
+					&& pallet_utils::is_trusted_validator(main_account)
+					&& Self::is_unrestricted_proxy(main_account, who))
+			{
+				Pays::No
+			} else {
+				Pays::Yes
+			}
 		}
 
 		/// `who` owns a registered node of type Validator.

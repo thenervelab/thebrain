@@ -394,3 +394,30 @@ fn a_challenge_with_trailing_bytes_or_oversized_is_refused() {
 		);
 	});
 }
+
+#[test]
+fn only_an_unrestricted_immediate_proxy_of_a_trusted_validator_writes_items_for_free() {
+	ext().execute_with(|| {
+		let v = trusted();
+		register(&v, NodeType::Validator);
+		let (any, filtered, delayed) = (acc(20), acc(21), acc(22));
+		add_proxy(&v, &any, ProxyType::Any, 0);
+		add_proxy(&v, &filtered, ProxyType::NonTransfer, 0);
+		add_proxy(&v, &delayed, ProxyType::Any, 10);
+		let fee = |who: &AccountId| {
+			let public = Profile::set_public_item(signed(who), b"ab".to_vec()).unwrap().pays_fee;
+			let private = Profile::set_private_item(signed(who), b"cd".to_vec()).unwrap().pays_fee;
+			assert_eq!(public, private);
+			public
+		};
+		assert_eq!(fee(&v), Pays::No);
+		assert_eq!(fee(&any), Pays::No);
+		// Still allowed (they act for a validator node), but they pay.
+		assert_eq!(fee(&filtered), Pays::Yes);
+		assert_eq!(fee(&delayed), Pays::Yes);
+		// An untrusted validator pays too.
+		let other = acc(30);
+		register(&other, NodeType::Validator);
+		assert_eq!(fee(&other), Pays::Yes);
+	});
+}
