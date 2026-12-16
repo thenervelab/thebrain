@@ -26,6 +26,16 @@ pub const MAX_ENCRYPTION_KEY_LEN: usize = 4096;
 /// Largest node id the pallet stores, in bytes, as submitted (raw or hex).
 pub const MAX_NODE_ID_LEN: usize = 256;
 
+/// Longest username, in bytes (the EVM precompile allows 100).
+pub const MAX_USERNAME_LEN: usize = 100;
+
+/// Longest public or private item, in bytes (the EVM precompile allows 2,000).
+pub const MAX_ITEM_LEN: usize = 2_000;
+
+/// Longest `set_account_profile` challenge accepted. An encoded challenge is 124 bytes with a
+/// 32-byte account and a 32-bit block number.
+pub const MAX_CHALLENGE_LEN: usize = 256;
+
 /// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
 /// some compute, so a block of these calls is bounded by weight as well as by length.
 pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
@@ -33,6 +43,14 @@ pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights
 	T::DbWeight::get()
 		.reads_writes(4, 4)
 		.saturating_add(frame_support::weights::Weight::from_parts(25_000_000, 0))
+}
+
+/// Weight for the key-admin calls: a proxy caller is checked against every trusted validator's
+/// proxy list (one read each), then the node lookup.
+pub fn key_admin_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
+	use frame_support::traits::Get;
+	unbenchmarked_weight::<T>()
+		.saturating_add(T::DbWeight::get().reads(pallet_utils::TRUSTED_VALIDATORS.len() as u64 + 2))
 }
 
 #[frame_support::pallet]
@@ -155,6 +173,10 @@ pub mod pallet {
 		InvalidEncryptionKeyLength,
 		/// The node id is empty or longer than [`crate::MAX_NODE_ID_LEN`].
 		InvalidNodeIdLength,
+		/// The username is empty or longer than [`crate::MAX_USERNAME_LEN`].
+		InvalidUsernameLength,
+		/// The item is empty or longer than [`crate::MAX_ITEM_LEN`].
+		InvalidItemLength,
 	}
 
 	// Challenge struct for account profile operations
@@ -179,6 +201,7 @@ pub mod pallet {
 		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn set_public_item(origin: OriginFor<T>, item: Vec<u8>) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
+			ensure!(!item.is_empty() && item.len() <= crate::MAX_ITEM_LEN, Error::<T>::InvalidItemLength);
 
 			let main_account =
 				if let Some(primary) = pallet_arion::Pallet::<T>::get_primary_account(&who)? {
@@ -218,6 +241,7 @@ pub mod pallet {
 		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
 		pub fn set_private_item(origin: OriginFor<T>, item: Vec<u8>) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
+			ensure!(!item.is_empty() && item.len() <= crate::MAX_ITEM_LEN, Error::<T>::InvalidItemLength);
 
 			let main_account =
 				if let Some(primary) = pallet_arion::Pallet::<T>::get_primary_account(&who)? {
@@ -255,7 +279,7 @@ pub mod pallet {
 
 		/// Set a unique username for the user
 		#[pallet::call_index(2)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::Yes))]
 		pub fn set_username(
 			origin: OriginFor<T>,
 			account: T::AccountId,
@@ -267,6 +291,11 @@ pub mod pallet {
 				Ok(who) if who == account => Self::ensure_validator_node(&who)?,
 				_ => Self::ensure_key_admin(origin)?,
 			};
+
+			ensure!(
+				!username.is_empty() && username.len() <= crate::MAX_USERNAME_LEN,
+				Error::<T>::InvalidUsernameLength
+			);
 
 			// Convert the username to lowercase
 			let lower_username = Self::to_lowercase(username.clone());
@@ -291,7 +320,7 @@ pub mod pallet {
 
 		/// Set the Data Public Key for an account
 		#[pallet::call_index(3)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::Yes))]
 		pub fn set_data_public_key(
 			origin: OriginFor<T>,
 			account: T::AccountId,
@@ -317,7 +346,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(4)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::Yes))]
 		pub fn set_message_public_key(
 			origin: OriginFor<T>,
 			account: T::AccountId,
@@ -344,7 +373,7 @@ pub mod pallet {
 
 		/// Update the account profile for the user.
 		#[pallet::call_index(5)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::Yes))]
 		pub fn force_update_account_profile(
 			origin: OriginFor<T>,
 			account: T::AccountId,
@@ -392,13 +421,18 @@ pub mod pallet {
 
 			Self::ensure_key_len(&encryption_key)?;
 			Self::ensure_node_id_len(&node_id)?;
+			// Every input is bounded before it is hashed, decoded or logged.
+			Self::ensure_node_id_len(&node_id_hex)?;
+			ensure!(challenge_bytes.len() <= crate::MAX_CHALLENGE_LEN, Error::<T>::InvalidChallenge);
+			if signature.len() != 64 || public_key.len() != 32 {
+				return Err(Error::<T>::InvalidSignature.into());
+			}
 
 			// --- Decode & check the challenge ---
-			log::info!("Starting challenge decoding...");
-			let mut rdr = &challenge_bytes[..];
-			log::info!("Challenge bytes: {:?}", challenge_bytes);
+			log::debug!("Challenge bytes: {:?}", challenge_bytes);
+			// The whole challenge must decode: no trailing bytes the signature also covers.
 			let ch: AccountProfileChallenge<T::AccountId, BlockNumberFor<T>> =
-				AccountProfileChallenge::decode(&mut rdr)
+				codec::DecodeAll::decode_all(&mut &challenge_bytes[..])
 					.map_err(|_| Error::<T>::InvalidChallenge)?;
 			log::info!("Challenge decoded: {:?}", ch);
 
@@ -439,11 +473,7 @@ pub mod pallet {
 					|| Self::hex_to_bytes(&node_id).map_or(false, |b| b == node_id_bytes),
 				Error::<T>::NodeIdMismatch
 			);
-			// Verify the signature
-			if signature.len() != 64 || public_key.len() != 32 {
-				return Err(Error::<T>::InvalidSignature.into());
-			}
-
+			// Verify the signature (lengths checked up front)
 			Self::verify_ed25519(&challenge_bytes, &signature, &public_key)?;
 
 			// Mark challenge used (replay protection)
@@ -475,9 +505,12 @@ pub mod pallet {
 			let main_account = if pallet_utils::is_trusted_validator(&who) {
 				who.clone()
 			} else {
+				// The first trusted validator that `who` is an unrestricted proxy of and that is
+				// registered as a Validator node: one that was deregistered or rotated out
+				// doesn't hide another that `who` also acts for.
 				Self::trusted_validators()
 					.into_iter()
-					.find(|trusted| Self::is_unrestricted_proxy(trusted, &who))
+					.find(|trusted| Self::is_unrestricted_proxy(trusted, &who) && Self::is_validator_node(trusted))
 					.ok_or(Error::<T>::NotAuthorized)?
 			};
 			let node_info =
@@ -546,6 +579,12 @@ pub mod pallet {
 				Error::<T>::InvalidNodeType
 			);
 			Ok(crate::validator_fee(who, &main_account))
+		}
+
+		/// `who` owns a registered node of type Validator.
+		fn is_validator_node(who: &T::AccountId) -> bool {
+			pallet_registration::Pallet::<T>::get_registered_node_for_owner(who)
+				.map_or(false, |n| n.node_type == pallet_registration::NodeType::Validator)
 		}
 
 		/// [`pallet_utils::TRUSTED_VALIDATORS`] as accounts.

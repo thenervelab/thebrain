@@ -296,3 +296,101 @@ fn set_account_profile_caps_the_key() {
 		);
 	});
 }
+
+#[test]
+fn a_non_transfer_delegate_cannot_reach_key_admin_calls_through_proxy() {
+	ext().execute_with(|| {
+		let v = trusted();
+		register(&v, NodeType::Validator);
+		let (any, filtered) = (acc(20), acc(21));
+		add_proxy(&v, &any, ProxyType::Any, 0);
+		add_proxy(&v, &filtered, ProxyType::NonTransfer, 0);
+		let user = acc(9);
+		let set_key = |key: &[u8]| {
+			Box::new(RuntimeCall::AccountProfile(pallet_account_profile::Call::set_data_public_key {
+				account: user.clone(),
+				key: key.to_vec(),
+			}))
+		};
+		let username = Box::new(RuntimeCall::AccountProfile(pallet_account_profile::Call::set_username {
+			account: user.clone(),
+			username: b"victim".to_vec(),
+		}));
+
+		// Through `proxy` the call would run as the trusted validator itself: the NonTransfer
+		// filter stops it.
+		for call in [set_key(b"ab"), username] {
+			assert_ok!(Proxy::proxy(signed(&filtered), v.clone().into(), None, call));
+			System::assert_last_event(
+				pallet_proxy::Event::ProxyExecuted {
+					result: Err(frame_system::Error::<Runtime>::CallFiltered.into()),
+				}
+				.into(),
+			);
+		}
+		assert_eq!(Profile::get_data_public_key(&user), None);
+
+		// An Any proxy still can.
+		assert_ok!(Proxy::proxy(signed(&any), v.clone().into(), None, set_key(b"cd")));
+		assert_eq!(Profile::get_data_public_key(&user), Some(b"cd".to_vec()));
+	});
+}
+
+#[test]
+fn a_proxy_acts_for_the_trusted_validator_that_is_registered() {
+	ext().execute_with(|| {
+		// `d` is an Any proxy of two trusted validators; only the second runs a Validator node.
+		let first = AccountId::from_ss58check(pallet_utils::TRUSTED_VALIDATORS[0]).unwrap();
+		let second = AccountId::from_ss58check(pallet_utils::TRUSTED_VALIDATORS[1]).unwrap();
+		register(&second, NodeType::Validator);
+		let d = acc(40);
+		add_proxy(&first, &d, ProxyType::Any, 0);
+		add_proxy(&second, &d, ProxyType::Any, 0);
+		assert_ok!(Profile::set_data_public_key(signed(&d), acc(9), b"ab".to_vec()));
+	});
+}
+
+#[test]
+fn usernames_and_items_are_capped() {
+	use pallet_account_profile::{MAX_ITEM_LEN, MAX_USERNAME_LEN};
+	ext().execute_with(|| {
+		let v = acc(7);
+		register(&v, NodeType::Validator);
+		for name in [vec![], vec![b'a'; MAX_USERNAME_LEN + 1]] {
+			assert_noop!(
+				Profile::set_username(signed(&v), v.clone(), name),
+				Error::<Runtime>::InvalidUsernameLength
+			);
+		}
+		for item in [vec![], vec![b'a'; MAX_ITEM_LEN + 1]] {
+			assert_noop!(Profile::set_public_item(signed(&v), item.clone()), Error::<Runtime>::InvalidItemLength);
+			assert_noop!(Profile::set_private_item(signed(&v), item), Error::<Runtime>::InvalidItemLength);
+		}
+		assert_ok!(Profile::set_username(signed(&v), v.clone(), vec![b'a'; MAX_USERNAME_LEN]));
+		assert_ok!(Profile::set_public_item(signed(&v), vec![b'a'; MAX_ITEM_LEN]));
+	});
+}
+
+#[test]
+fn a_challenge_with_trailing_bytes_or_oversized_is_refused() {
+	ext().execute_with(|| {
+		let user = acc(9);
+		register(&user, NodeType::StorageMiner);
+		let node = ed25519::Pair::from_seed(&[3u8; 32]);
+		let (mut ch, _, pk) = profile_challenge(&user, &node);
+		let node_hex = hex::encode(&pk).into_bytes();
+		// Validly signed, but with a trailing byte the challenge struct doesn't cover.
+		ch.push(0);
+		let sig = node.sign(&ch).0.to_vec();
+		assert_noop!(
+			Profile::set_account_profile(signed(&user), node_hex.clone(), b"bb".to_vec(), ch, sig, pk.clone(), node_hex.clone()),
+			Error::<Runtime>::InvalidChallenge
+		);
+		let big = vec![0u8; pallet_account_profile::MAX_CHALLENGE_LEN + 1];
+		let sig = node.sign(&big).0.to_vec();
+		assert_noop!(
+			Profile::set_account_profile(signed(&user), node_hex.clone(), b"bb".to_vec(), big, sig, pk, node_hex),
+			Error::<Runtime>::InvalidChallenge
+		);
+	});
+}
