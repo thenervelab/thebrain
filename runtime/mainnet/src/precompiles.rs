@@ -20,7 +20,6 @@ use pallet_evm_precompile_bn128::{Bn128Add, Bn128Mul, Bn128Pairing};
 use pallet_evm_precompile_call_permit::CallPermitPrecompile;
 use pallet_evm_precompile_curve25519::{Curve25519Add, Curve25519ScalarMul};
 use pallet_evm_precompile_democracy::DemocracyPrecompile;
-use pallet_evm_precompile_dispatch::Dispatch;
 use pallet_evm_precompile_ed25519::Ed25519Verify;
 use pallet_evm_precompile_modexp::Modexp;
 use pallet_evm_precompile_preimage::PreimagePrecompile;
@@ -247,7 +246,9 @@ pub type HipiusPrecompilesAt<R> = (
 	PrecompileAt<AddressU64<8>, PricedBn128Pairing, EthereumPrecompilesChecks>,
 	PrecompileAt<AddressU64<9>, PricedBlake2F, EthereumPrecompilesChecks>,
 	PrecompileAt<AddressU64<1024>, Sha3FIPS256, (CallableByContract, CallableByPrecompile)>,
-	PrecompileAt<AddressU64<1025>, Dispatch<R>, (CallableByContract, CallableByPrecompile)>,
+	// 1025 (Dispatch) is not registered: it would let contracts send any runtime call while
+	// paying EVM calldata gas instead of the length fee, and calls refunded to Pays::No would
+	// run for free. It was unusable before gas was counted at WeightPerGas (#103).
 	PrecompileAt<AddressU64<1026>, ECRecoverPublicKey, (CallableByContract, CallableByPrecompile)>,
 	PrecompileAt<AddressU64<1027>, PricedCurve25519Add, (CallableByContract, CallableByPrecompile)>,
 	PrecompileAt<AddressU64<1028>, PricedCurve25519ScalarMul, (CallableByContract, CallableByPrecompile)>,

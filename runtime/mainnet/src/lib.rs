@@ -3205,34 +3205,6 @@ impl_runtime_apis! {
 				};
 			let evm_config = config.as_ref().unwrap_or(<Runtime as pallet_evm::Config>::config());
 
-			// Check if the call is to your precompile address
-			let precompile_address = H160::from_low_u64_be(2086); // Replace with your precompile address
-			if to == precompile_address {
-				// Set gas fees to zero for this precompile call
-				let zero_fee = U256::zero();
-				let zero_priority_fee = U256::zero();
-				// You can also modify the gas limit if needed
-				let modified_gas_limit = gas_limit; // or any other logic you want
-
-				// Call the precompile with modified fees
-				return <Runtime as pallet_evm::Config>::Runner::call(
-					from,
-					to,
-					data,
-					value,
-					modified_gas_limit.unique_saturated_into(),
-					Some(zero_fee),
-					Some(zero_priority_fee),
-					nonce,
-					access_list.unwrap_or_default(),
-					false, // is_transactional
-					true,  // validate
-					None,  // weight_limit
-					None,  // proof_size_base_cost
-					<Runtime as pallet_evm::Config>::config(),
-				).map_err(|err| err.error.into());
-			}
-
 			<Runtime as pallet_evm::Config>::Runner::call(
 				from,
 				to,

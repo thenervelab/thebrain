@@ -41,12 +41,14 @@ pub const VERIFY_BASE_PS: u64 = 22_251_700_000;
 /// Extra validator time per message byte, in picoseconds. See [`VERIFY_BASE_PS`].
 pub const VERIFY_PER_BYTE_PS: u64 = 1_570_870;
 
-/// Gas for one verify of a `message_len`-byte message: the validator time converted at the
-/// runtime's `WeightPerGas`, rounded up. Charged before any work is done.
-pub fn verify_gas<Runtime: pallet_evm::Config>(message_len: usize) -> u64 {
+/// Gas for one call with `input_len` bytes of calldata: the validator time converted at the
+/// runtime's `WeightPerGas`, rounded up. The per-byte rate applies to the whole input (message,
+/// key, signature and ABI encoding), so it can be charged from the raw input before anything is
+/// decoded; the fixed part adds a few hundred bytes' worth.
+pub fn verify_gas<Runtime: pallet_evm::Config>(input_len: usize) -> u64 {
 	use sp_core::Get;
 	let ps = VERIFY_BASE_PS
-		.saturating_add(VERIFY_PER_BYTE_PS.saturating_mul(message_len as u64));
+		.saturating_add(VERIFY_PER_BYTE_PS.saturating_mul(input_len as u64));
 	ps.div_ceil(Runtime::WeightPerGas::get().ref_time().max(1))
 }
 
@@ -55,10 +57,19 @@ pub struct EcdsaStarkPrecompile<Runtime>(PhantomData<Runtime>);
 
 #[precompile_utils::precompile]
 impl<Runtime: pallet_evm::Config> EcdsaStarkPrecompile<Runtime> {
+	/// Charges the whole call (see [`verify_gas`]) from the raw input, before any argument
+	/// is decoded or copied, so an out-of-gas call does no work.
+	#[precompile::pre_check]
+	fn pre_check(handle: &mut impl PrecompileHandle) -> EvmResult {
+		let input_len = handle.input().len();
+		handle.record_cost(verify_gas::<Runtime>(input_len))?;
+		Ok(())
+	}
+
 	#[precompile::public("verify(bytes,bytes,bytes)")]
 	#[precompile::view]
 	fn verify(
-		handle: &mut impl PrecompileHandle,
+		_handle: &mut impl PrecompileHandle,
 		public_bytes: BoundedBytes<ECDSAPubKeyBytes>,
 		signature_bytes: BoundedBytes<ECDSASignatureBytes>,
 		message: UnboundedBytes,
@@ -67,7 +78,6 @@ impl<Runtime: pallet_evm::Config> EcdsaStarkPrecompile<Runtime> {
 		let public_bytes: Vec<u8> = public_bytes.into();
 		let signature_bytes: Vec<u8> = signature_bytes.into();
 		let message: Vec<u8> = message.into();
-		handle.record_cost(verify_gas::<Runtime>(message.len()))?;
 
 		log::trace!(
 			target: "Ecdsa-Stark-Precompile",

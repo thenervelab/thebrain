@@ -41,9 +41,7 @@ where
         handle: &mut impl PrecompileHandle,
         item: BoundedBytes<ConstU32<2000>>, // The item to be added
     ) -> EvmResult {
-        // Set all gas costs to 0
-        handle.record_cost(0)?;
-
+        // Gas: the dispatched call's weight (RuntimeHelper::try_dispatch).
         let caller = handle.context().caller;
         let origin = Runtime::AddressMapping::into_account_id(caller);
 
@@ -70,9 +68,7 @@ where
         handle: &mut impl PrecompileHandle,
         item: BoundedBytes<ConstU32<2000>>,
     ) -> EvmResult {
-        // Override gas cost
-		handle.record_cost(100000)?;
-        
+        // Gas: the dispatched call's weight (RuntimeHelper::try_dispatch).
         let caller = handle.context().caller;
         let origin = Runtime::AddressMapping::into_account_id(caller);
 
@@ -131,9 +127,7 @@ where
         handle: &mut impl PrecompileHandle,
         username: BoundedBytes<ConstU32<100>>, // Username length is restricted to 32 bytes
     ) -> EvmResult {
-        // Override gas cost
-        handle.record_cost(0)?;
-
+        // Gas: the dispatched call's weight (RuntimeHelper::try_dispatch).
         let caller = handle.context().caller;
         let origin = Runtime::AddressMapping::into_account_id(caller);
 
