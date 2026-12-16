@@ -452,13 +452,13 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 		);
 
 		// PQ keys for offchain workers (Phase 5): derived from the keystore's `hips` entries.
-		if let (sc_service::config::KeystoreConfig::Path { path, .. }, Some(db)) =
+		if let (sc_service::config::KeystoreConfig::Path { path, password }, Some(db)) =
 			(&config.keystore, backend.offchain_storage())
 		{
 			task_manager.spawn_handle().spawn(
 				"pq-ocw-keys",
 				None,
-				crate::pq_keys::run(path.clone(), db, pq_auto_bind),
+				crate::pq_keys::run(path.clone(), password.clone(), db, pq_auto_bind),
 			);
 		}
 

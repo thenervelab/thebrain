@@ -14,7 +14,8 @@
 //! `create_transaction` unwraps it when the signer is bound ([`Pallet::ocw_signature`]).
 //!
 //! With `--pq-auto-bind`, the node also binds each unbound keystore account it holds a seed for
-//! ([`Pallet::ocw_auto_bind`]), so operators don't have to do anything.
+//! ([`Pallet::ocw_auto_bind`]), so operators don't have to do anything. The node authorizes each
+//! such bind with the account's own sr25519 signature ([`AUTO_BIND_PREFIX`]).
 
 use crate::{Config, Pallet, PqKeyOf, PqSignature, BIND_CONTEXT, TX_CONTEXT};
 use codec::{Decode, Encode};
@@ -31,8 +32,35 @@ use sp_std::vec::Vec;
 
 /// Offchain-storage key prefix (PERSISTENT) of an account's PQ seed: prefix ‖ account (32 bytes).
 pub const SEED_PREFIX: &[u8] = b"hippius/pq/ocw-seed/";
-/// Present (any value) when the node runs with `--pq-auto-bind`.
-pub const AUTO_BIND_KEY: &[u8] = b"hippius/pq/ocw-auto-bind";
+/// Unused since auto-bind is authorized per account ([`auto_bind_key`]); nodes remove it.
+pub const LEGACY_AUTO_BIND_KEY: &[u8] = b"hippius/pq/ocw-auto-bind";
+/// Offchain-storage key (PERSISTENT) of an account's auto-bind authorization: prefix ‖ account.
+/// The value is the account's own sr25519 signature over [`auto_bind_message`], written by the
+/// node with `--pq-auto-bind`. Offchain storage can be written through the unsafe RPC, and keys
+/// can be inserted through it, but only the account's key can sign this, so neither can make the
+/// node bind an account, or bind it to a key the account's owner didn't derive.
+pub const AUTO_BIND_PREFIX: &[u8] = b"hippius/pq/ocw-auto-bind/";
+
+pub fn auto_bind_key(account: &[u8]) -> Vec<u8> {
+	[AUTO_BIND_PREFIX, account].concat()
+}
+
+/// What an account signs (sr25519) to let this node bind it to `pq_public`.
+pub fn auto_bind_message(account: &[u8], pq_public: &[u8]) -> Vec<u8> {
+	[b"hippius/pq/auto-bind/v1".as_slice(), account, pq_public].concat()
+}
+
+/// Whether `auth` is `account`'s sr25519 signature authorizing the bind of `seed`'s key.
+pub fn auto_bind_authorized(account: &[u8], seed: &[u8; 32], auth: &[u8]) -> bool {
+	let (Ok(signature), Ok(public)) = (<[u8; 64]>::try_from(auth), <[u8; 32]>::try_from(account)) else {
+		return false;
+	};
+	sp_io::crypto::sr25519_verify(
+		&sp_core::sr25519::Signature::from_raw(signature),
+		&auto_bind_message(account, &public_from_seed(seed)),
+		&sp_core::sr25519::Public::from_raw(public),
+	)
+}
 /// Block number of the last bind this node submitted for an account: prefix ‖ account.
 pub const BIND_SENT_PREFIX: &[u8] = b"hippius/pq/ocw-bind-sent/";
 /// Auto-bind runs once every this many blocks, and waits this long before resubmitting.
@@ -166,25 +194,34 @@ impl<T: Config> Pallet<T> {
 		}
 	}
 
-	/// Offchain workers only: with `--pq-auto-bind`, binds every unbound keystore account this
-	/// node holds a PQ seed for. The bind itself is signed classically (the account is unbound).
+	/// Offchain workers only: binds each unbound keystore account that the node authorized for
+	/// auto-bind (`--pq-auto-bind`, see [`AUTO_BIND_PREFIX`]) to the PQ key it holds a seed for.
+	/// The bind itself is signed classically (the account is unbound).
 	pub fn ocw_auto_bind(now: frame_system::pallet_prelude::BlockNumberFor<T>) {
 		let now: u32 = now.saturated_into();
-		if now % AUTO_BIND_INTERVAL != 0 ||
-			sp_io::offchain::local_storage_get(StorageKind::PERSISTENT, AUTO_BIND_KEY).is_none()
-		{
+		if now % AUTO_BIND_INTERVAL != 0 {
 			return;
 		}
 		let min_free = T::BindDeposit::get().saturating_mul(2u32.into());
 		let mut todo = Vec::new();
+		let mut seeds = Vec::new();
 		for key in <T::AuthorityId as AppCrypto<T::Public, T::Signature>>::RuntimeAppPublic::all() {
 			let generic: <T::AuthorityId as AppCrypto<T::Public, T::Signature>>::GenericPublic = key.into();
 			let public: T::Public = generic.into();
 			let who = public.clone().into_account();
-			if Self::is_bound(&who) || Self::local_seed(&who).is_none() {
+			if Self::is_bound(&who) {
 				continue;
 			}
-			let sent_key = [BIND_SENT_PREFIX, &who.encode()[..]].concat();
+			let account = who.encode();
+			let Some(auth) = sp_io::offchain::local_storage_get(StorageKind::PERSISTENT, &auto_bind_key(&account)) else {
+				continue;
+			};
+			let Some(seed) = Self::local_seed(&who) else { continue };
+			if !auto_bind_authorized(&account, &seed, &auth) {
+				log::warn!(target: "pq-keys", "auto-bind: {:?}'s authorization doesn't match its PQ key; not binding", who);
+				continue;
+			}
+			let sent_key = [BIND_SENT_PREFIX, &account[..]].concat();
 			let sent = sp_io::offchain::local_storage_get(StorageKind::PERSISTENT, &sent_key)
 				.and_then(|v| u32::decode(&mut &v[..]).ok());
 			if sent.map_or(false, |b| now.saturating_sub(b) < AUTO_BIND_RETRY) {
@@ -197,12 +234,14 @@ impl<T: Config> Pallet<T> {
 			}
 			sp_io::offchain::local_storage_set(StorageKind::PERSISTENT, &sent_key, &now.encode());
 			todo.push(public);
+			seeds.push((who, seed));
 		}
 		if todo.is_empty() {
 			return;
 		}
 		let results = Signer::<T, T::AuthorityId>::all_accounts().with_filter(todo).send_signed_transaction(|account| {
-			let seed = Self::local_seed(&account.id).unwrap_or_default();
+			// The seed checked against the authorization above, not a fresh read.
+			let seed = seeds.iter().find(|(who, _)| *who == account.id).map(|(_, s)| *s).unwrap_or_default();
 			let rnd = sp_io::offchain::random_seed();
 			let proof = sign_with_seed(&seed, &Self::bind_message(&account.id), BIND_CONTEXT, &rnd).unwrap_or([0; SIG_LEN]);
 			crate::Call::bind_pq_key {

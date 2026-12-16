@@ -24,12 +24,12 @@ pub const BIND_CONTEXT: &[u8] = b"hippius/pq/bind/v1";
 pub type PqPublicKey = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ PK_LEN as u32 }>>;
 pub type PqSignature = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ SIG_LEN as u32 }>>;
 
-/// Measured ML-DSA-65 (`fips204` 0.5.0) verification cost in the node's Wasm engine (wasmtime
-/// 8.0.1, cranelift speed, no SIMD), from spikes/pq-wasm-bench in #93 (2026-12-11):
-/// - testnet validator (x86_64): 511.6 µs + 10.49 ns per signed byte  <- used here
-/// - Apple M-series laptop:       80.1 µs +  1.36 ns per signed byte
-/// Weight must cover the slowest validator, so this uses the testnet figures.
-pub const VERIFY_BASE_PS: u64 = 511_600_000;
+/// ML-DSA-65 (`fips204` 0.5.0) verification cost on the testnet validator, in the node's Wasm
+/// engine. The base is the benchmarked `force_set_pq_key` (weights.rs, 2026-12-15): one public-key
+/// decode plus one verify of a short message, the same path as [`Pallet::verify_tx`]. (The #93
+/// spike measured 511.6 µs for the verify alone, without the key decode.) The per-byte term is
+/// the spike's: 10.49 ns per signed byte.
+pub const VERIFY_BASE_PS: u64 = 913_000_000;
 pub const VERIFY_PER_BYTE_PS: u64 = 10_490;
 
 /// Weight of verifying a PQ transaction signature over `len` bytes, plus reading the bound key.
@@ -115,6 +115,13 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type ClassicalFrozen<T: Config> = StorageValue<_, bool, ValueQuery>;
 
+	/// The signer of the extrinsic being dispatched, set by the runtime's signed extension for
+	/// the length of the dispatch (never committed: cleared after it). `bind_pq_key` must be
+	/// called by this account itself, not through a proxy, multisig or EVM dispatch.
+	#[pallet::storage]
+	#[pallet::whitelist_storage]
+	pub type ExtrinsicSigner<T: Config> = StorageValue<_, T::AccountId, OptionQuery>;
+
 	#[pallet::event]
 	#[pallet::generate_deposit(pub(super) fn deposit_event)]
 	pub enum Event<T: Config> {
@@ -133,6 +140,10 @@ pub mod pallet {
 	pub enum Error<T> {
 		AlreadyBound,
 		InvalidProof,
+		/// `bind_pq_key` must be signed by the binding account itself, not dispatched for it
+		/// (proxy, multisig, EVM): an account whose control comes from another key could
+		/// otherwise bind and pass as PQ-protected.
+		NotDirectSigner,
 		/// The account has no ML-DSA-65 key to rotate.
 		NotBound,
 		/// The freeze needs the Root key (see [`Config::RootKey`]) to have a bound key first.
@@ -148,6 +159,7 @@ pub mod pallet {
 		#[pallet::weight(<T as Config>::WeightInfo::bind_pq_key())]
 		pub fn bind_pq_key(origin: OriginFor<T>, public: PqPublicKey, proof: PqSignature) -> DispatchResult {
 			let who = ensure_signed(origin)?;
+			ensure!(ExtrinsicSigner::<T>::get().as_ref() == Some(&who), Error::<T>::NotDirectSigner);
 			ensure!(!PqKeyOf::<T>::contains_key(&who), Error::<T>::AlreadyBound);
 			Self::ensure_proof(&who, &public, &proof)?;
 			let deposit = T::BindDeposit::get();

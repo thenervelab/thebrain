@@ -86,6 +86,11 @@ where
 		if self.is_pq_signed() {
 			self.check_pq(lookup, true)
 		} else {
+			// Ethereum transactions are secp256k1-signed and checked by Frontier, not by
+			// `ExtrinsicSignature`, so the classical freeze has to stop them here.
+			if self.0 .0.function.is_self_contained() && pallet_pq_keys::ClassicalFrozen::<Runtime>::get() {
+				return Err(InvalidTransaction::BadProof.into());
+			}
 			self.0.check(lookup)
 		}
 	}
