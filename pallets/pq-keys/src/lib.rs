@@ -116,8 +116,9 @@ pub mod pallet {
 	pub type ClassicalFrozen<T: Config> = StorageValue<_, bool, ValueQuery>;
 
 	/// The signer of the extrinsic being dispatched, set by the runtime's signed extension for
-	/// the length of the dispatch (never committed: cleared after it). `bind_pq_key` must be
-	/// called by this account itself, not through a proxy, multisig or EVM dispatch.
+	/// the length of the dispatch (never committed: cleared after it). `bind_pq_key` and
+	/// `rotate_pq_key` must be called by this account itself, not through a proxy, multisig or
+	/// EVM dispatch.
 	#[pallet::storage]
 	#[pallet::whitelist_storage]
 	pub type ExtrinsicSigner<T: Config> = StorageValue<_, T::AccountId, OptionQuery>;
@@ -140,9 +141,10 @@ pub mod pallet {
 	pub enum Error<T> {
 		AlreadyBound,
 		InvalidProof,
-		/// `bind_pq_key` must be signed by the binding account itself, not dispatched for it
-		/// (proxy, multisig, EVM): an account whose control comes from another key could
-		/// otherwise bind and pass as PQ-protected.
+		/// `bind_pq_key` and `rotate_pq_key` must be signed by the account itself, not
+		/// dispatched for it (proxy, multisig, EVM): an account whose control comes from another
+		/// key could otherwise bind and pass as PQ-protected, and a delegate could rotate the
+		/// account to a key it holds.
 		NotDirectSigner,
 		/// The account has no ML-DSA-65 key to rotate.
 		NotBound,
@@ -171,11 +173,14 @@ pub mod pallet {
 
 		/// Replaces the caller's ML-DSA-65 key. The call itself is signed with the current
 		/// ML-DSA key (bound accounts can't sign any other way); `proof` proves possession of
-		/// the new one, as in [`Pallet::bind_pq_key`].
+		/// the new one, as in [`Pallet::bind_pq_key`]. Like a bind, it must be the account's own
+		/// extrinsic: a proxy (or multisig, `as_derivative`, `sudo_as`) could otherwise swap in a
+		/// key it holds and take the account over.
 		#[pallet::call_index(1)]
 		#[pallet::weight(<T as Config>::WeightInfo::rotate_pq_key())]
 		pub fn rotate_pq_key(origin: OriginFor<T>, public: PqPublicKey, proof: PqSignature) -> DispatchResult {
 			let who = ensure_signed(origin)?;
+			ensure!(ExtrinsicSigner::<T>::get().as_ref() == Some(&who), Error::<T>::NotDirectSigner);
 			ensure!(PqKeyOf::<T>::contains_key(&who), Error::<T>::NotBound);
 			Self::ensure_proof(&who, &public, &proof)?;
 			PqKeyOf::<T>::insert(&who, public);

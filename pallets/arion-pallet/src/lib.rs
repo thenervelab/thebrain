@@ -107,7 +107,11 @@ pub mod pallet {
 
 			// You should also enforce a specific proxy type here (e.g., NonTransfer)
 			// to prevent using "Any" proxies which could be too permissive
+			// A classical delegate of a PQ-bound family doesn't count (same rule as proxy calls).
 			proxy_definitions.iter().any(|p| &p.delegate == child)
+				&& <<T as pallet_proxy::Config>::DelegateCheck as pallet_proxy::DelegateCheck<T::AccountId>>::can_act_for(
+					child, family,
+				)
 
 			// Optional: Enforce specific proxy type
 			// proxy_definitions.iter().any(|p| {

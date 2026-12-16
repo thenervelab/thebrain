@@ -63,6 +63,7 @@ mod benchmarks {
 		let (old, _) = key_and_proof::<T>(1, &who);
 		PqKeyOf::<T>::insert(&who, old.clone());
 		let (pk, proof) = key_and_proof::<T>(2, &who);
+		ExtrinsicSigner::<T>::put(&who);
 
 		#[extrinsic_call]
 		_(RawOrigin::Signed(who.clone()), pk.clone(), proof);

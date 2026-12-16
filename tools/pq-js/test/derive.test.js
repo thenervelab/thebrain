@@ -44,3 +44,9 @@ test('random keys restore from their 32-byte backup', async () => {
   assert.notDeepEqual(randomPqKey().publicKey, k.publicKey);
   assert.throws(() => pqKeyFromSeed('0x1234'));
 });
+
+test('ecdsa accounts get no deterministic PQ key', () => {
+  assert.throws(() => pqSeedFromSuri('//Alice', { type: 'ecdsa' }), /randomPqKey/);
+  assert.throws(() => derivePqKey('//Alice', { type: 'ethereum' }), /randomPqKey/);
+  assert.equal(u8aToHex(pqSeedFromSuri('//Alice', { type: 'ed25519' })), u8aToHex(pqSeedFromSuri('//Alice')));
+});

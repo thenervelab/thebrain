@@ -38,7 +38,17 @@ if (!['status', 'bind', 'call', 'set-code'].includes(cmd)) usage();
 /** Reads a line without echoing it (for the secret URI). */
 function ask(question, hidden = false) {
   const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-  if (hidden) rl._writeToOutput = (s) => rl.output.write(s.startsWith(question) ? s : '');
+  // Hidden: print the question once, then nothing (readline may redraw "question + input" on
+  // backspace or cursor keys, which would echo the secret).
+  if (hidden) {
+    let shown = false;
+    rl._writeToOutput = (s) => {
+      if (!shown && s === question) {
+        shown = true;
+        rl.output.write(s);
+      }
+    };
+  }
   return new Promise((resolve) => rl.question(question, (a) => (rl.close(), hidden && process.stdout.write('\n'), resolve(a.trim()))));
 }
 
@@ -55,7 +65,7 @@ await cryptoWaitReady();
 const suri = process.env.PQ_SURI || (await ask('Secret URI (seed phrase): ', true));
 if (!suri) usage('No secret URI given (set PQ_SURI or type it at the prompt).');
 const pair = new Keyring({ type: 'sr25519' }).addFromUri(suri);
-const pqKey = derivePqKey(suri);
+const pqKey = derivePqKey(suri, { type: pair.type });
 const api = await ApiPromise.create({ provider: new WsProvider(url), noInitWarn: true });
 if (!api.tx.pqKeys) usage(`${url} has no PQ keys pallet`);
 
@@ -104,6 +114,7 @@ await confirm(`\nCall:\n${summary}\n\nSigned ${matches ? 'post-quantum (ML-DSA-6
 const signer = matches ? new PqSigner(api, pair.address, pqKey) : undefined;
 const events = await new Promise((resolve, reject) => {
   tx.signAndSend(matches ? pair.address : pair, { signer }, ({ status, events, dispatchError }) => {
+    if (status.isDropped || status.isInvalid || status.isUsurped) return reject(new Error(`transaction ${status.type}`));
     if (dispatchError) {
       const e = dispatchError.isModule ? api.registry.findMetaError(dispatchError.asModule) : null;
       return reject(new Error(e ? `${e.section}.${e.name}` : dispatchError.toString()));
