@@ -3333,7 +3333,7 @@ pub mod pallet {
         ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             ensure!(
-                pubkey.len() == pallet_pq_keys::PqPublicKey::bound(),
+                pallet_pq_keys::is_ml_dsa_65_public_key(&pubkey),
                 Error::<T>::InvalidPqPublicKey
             );
             let key_id = crate::pq_kbs_key_id(&pubkey);
@@ -3436,7 +3436,7 @@ pub mod pallet {
         ) -> DispatchResultWithPostInfo {
             T::ComputeScoringAdminOrigin::ensure_origin(origin)?;
             ensure!(
-                pubkey.len() == pallet_pq_keys::PqPublicKey::bound(),
+                pallet_pq_keys::is_ml_dsa_65_public_key(&pubkey),
                 Error::<T>::InvalidPqPublicKey
             );
             let key_id = crate::pq_kbs_key_id(&pubkey);

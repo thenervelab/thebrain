@@ -42,6 +42,13 @@ pub fn pq_verify_weight<T: frame_system::Config>(len: usize) -> frame_support::w
 	.saturating_add(T::DbWeight::get().reads(1))
 }
 
+/// Whether `public` decodes as an ML-DSA-65 public key. FIPS 204's pkDecode accepts every
+/// 1,952-byte string, so today this is a length check; it keeps setters correct if a future
+/// encoding (or library) adds checks.
+pub fn is_ml_dsa_65_public_key(public: &[u8]) -> bool {
+	<[u8; PK_LEN]>::try_from(public).map_or(false, |pk| PublicKey::try_from_bytes(pk).is_ok())
+}
+
 /// Verifies an ML-DSA-65 signature. Wrong-length keys or signatures fail.
 pub fn verify_ml_dsa_65(public: &[u8], sig: &[u8], msg: &[u8], ctx: &[u8]) -> bool {
 	let (Ok(pk), Ok(sig)) = (<[u8; PK_LEN]>::try_from(public), <[u8; SIG_LEN]>::try_from(sig)) else {
