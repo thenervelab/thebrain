@@ -8,6 +8,13 @@ address constant ML_DSA_65_ADDRESS = 0x0000000000000000000000000000000000000827;
  * @dev Costs about 36,520 gas per call plus 1 gas per 2.4 bytes of calldata (key,
  *      signature, message, context and ABI encoding; `verify_gas` in the precompile
  *      crate), about 38,900 gas for a short message. Charged before the input is decoded.
+ *
+ *      Integrators: the context is whatever the caller passes, including the chain's own
+ *      `hippius/pq/tx/v1` and `hippius/pq/bind/v1`, and every bound account's transaction
+ *      signatures are public on-chain. Never accept a caller-supplied (message, context) pair
+ *      as consent. Pin your own context string in the contract (e.g. "myapp/v1") and put your
+ *      own domain (chain id, contract address) and a nonce in the message, so a signature made
+ *      for anything else can't verify for you.
  */
 interface IMlDsa65 {
     /**
