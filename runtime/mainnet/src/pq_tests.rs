@@ -614,6 +614,10 @@ mod ocw {
 
 	#[test]
 	fn auto_bind_needs_the_accounts_own_authorization() {
+		if !METADATA_HASH_SET {
+			eprintln!("skipped: set RUNTIME_METADATA_HASH at compile time (see above)");
+			return;
+		}
 		use pallet_pq_keys::ocw::{auto_bind_key, auto_bind_message};
 		let (mut ext, who, _) = ocw_ext();
 		let (pool, state) = sp_core::offchain::testing::TestTransactionPoolExt::new();
