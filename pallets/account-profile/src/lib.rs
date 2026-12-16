@@ -469,15 +469,17 @@ pub mod pallet {
 			let Some(who) = ensure_signed_or_root(origin)? else {
 				return Ok(Pays::No);
 			};
-			let main_account = pallet_arion::Pallet::<T>::get_primary_account(&who)?
-				.unwrap_or_else(|| who.clone());
-			ensure!(
-				pallet_utils::is_trusted_validator(&who)
-					|| (who != main_account
-						&& pallet_utils::is_trusted_validator(&main_account)
-						&& Self::is_unrestricted_proxy(&main_account, &who)),
-				Error::<T>::NotAuthorized
-			);
+			// The trusted validator `who` acts as: itself, or one it holds an unrestricted proxy of.
+			// Checked against each trusted validator's own proxy list, not a reverse lookup that
+			// another validator could redirect by naming `who` as its delegate.
+			let main_account = if pallet_utils::is_trusted_validator(&who) {
+				who.clone()
+			} else {
+				Self::trusted_validators()
+					.into_iter()
+					.find(|trusted| Self::is_unrestricted_proxy(trusted, &who))
+					.ok_or(Error::<T>::NotAuthorized)?
+			};
 			let node_info =
 				pallet_registration::Pallet::<T>::get_registered_node_for_owner(&main_account)
 					.ok_or(Error::<T>::NodeNotRegistered)?;
@@ -544,6 +546,16 @@ pub mod pallet {
 				Error::<T>::InvalidNodeType
 			);
 			Ok(crate::validator_fee(who, &main_account))
+		}
+
+		/// [`pallet_utils::TRUSTED_VALIDATORS`] as accounts.
+		fn trusted_validators() -> Vec<T::AccountId> {
+			use sp_core::crypto::{AccountId32, Ss58Codec};
+			pallet_utils::TRUSTED_VALIDATORS
+				.iter()
+				.filter_map(|ss58| AccountId32::from_ss58check(ss58).ok())
+				.filter_map(|a| T::AccountId::decode(&mut AsRef::<[u8]>::as_ref(&a)).ok())
+				.collect()
 		}
 
 		/// Whether `delegate` holds an `Any` (unrestricted) proxy of `real` with no

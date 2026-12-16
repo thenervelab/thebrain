@@ -242,6 +242,19 @@ fn only_an_unrestricted_immediate_proxy_acts_for_a_trusted_validator() {
 			);
 		}
 		assert_ok!(Profile::set_data_public_key(signed(&any), user.clone(), b"ab".to_vec()));
+
+		// Another validator naming the same delegate in its own proxy list doesn't take it over.
+		let other = acc(30);
+		register(&other, NodeType::Validator);
+		add_proxy(&other, &any, ProxyType::Any, 0);
+		assert_ok!(Profile::set_message_public_key(signed(&any), user.clone(), b"ab".to_vec()));
+		// Nor does that make the other validator's proxies admins.
+		let theirs = acc(31);
+		add_proxy(&other, &theirs, ProxyType::Any, 0);
+		assert_noop!(
+			Profile::set_message_public_key(signed(&theirs), user, b"cd".to_vec()),
+			Error::<Runtime>::NotAuthorized
+		);
 	});
 }
 
