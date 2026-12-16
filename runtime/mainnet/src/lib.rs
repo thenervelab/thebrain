@@ -31,6 +31,8 @@ pub mod precompiles;
 pub mod signed_extensions;
 #[cfg(test)]
 mod fee_tests;
+#[cfg(test)]
+mod account_profile_tests;
 pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;
@@ -663,7 +665,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92028,
+	spec_version: 92030,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
@@ -2318,6 +2320,17 @@ impl InstanceFilter<RuntimeCall> for ProxyType {
 					// Converts the principal's native balance into credits.
 					| RuntimeCall::Marketplace(pallet_marketplace::Call::buy_credits { .. })
 					| RuntimeCall::AlphaBridge(pallet_alpha_bridge::Call::withdraw { .. })
+					// Key-admin calls: through a proxy they run as the (trusted) principal and
+					// skip account-profile's Any-only proxy rule, so a NonTransfer delegate
+					// could repoint any account's encryption keys.
+					| RuntimeCall::AccountProfile(
+						pallet_account_profile::Call::force_update_account_profile { .. }
+					)
+					| RuntimeCall::AccountProfile(pallet_account_profile::Call::set_data_public_key { .. })
+					| RuntimeCall::AccountProfile(
+						pallet_account_profile::Call::set_message_public_key { .. }
+					)
+					| RuntimeCall::AccountProfile(pallet_account_profile::Call::set_username { .. })
 			),
 			ProxyType::Governance => matches!(
 				c,
