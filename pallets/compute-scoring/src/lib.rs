@@ -205,7 +205,11 @@ pub mod pallet {
     impl<T: pallet_proxy::Config> ProxyVerifier<T::AccountId> for pallet_proxy::Pallet<T> {
         fn can_register_child(family: &T::AccountId, child: &T::AccountId) -> bool {
             let (proxy_definitions, _) = pallet_proxy::Pallet::<T>::proxies(family);
+            // A classical delegate of a PQ-bound family doesn't count (same rule as proxy calls).
             proxy_definitions.iter().any(|p| p.delegate == *child)
+                && <<T as pallet_proxy::Config>::DelegateCheck as pallet_proxy::DelegateCheck<T::AccountId>>::can_act_for(
+                    child, family,
+                )
         }
     }
 

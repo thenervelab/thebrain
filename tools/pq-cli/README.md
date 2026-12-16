@@ -19,7 +19,11 @@ Signing rules:
 - **ML-DSA-65** signs the same bytes in full, never hashed, with context `hippius/pq/tx/v1`.
 - The **bind proof** is an ML-DSA-65 signature over SCALE `(genesis_hash, account)` with context `hippius/pq/bind/v1`.
 
-`--pq-seed` takes 32-byte hex or any string, which is hashed with blake2_256. That's for development only: how wallets derive PQ keys from a mnemonic is a Phase 8 decision.
+`--pq-seed` takes:
+- a secret URI (mnemonic, `0x…` 32-byte seed or `//Alice`, with paths and `///password`): the key is derived the way wallets do (WALLET-SPEC.md). A `0x…` value is a **mini-secret**, not the ML-DSA seed itself.
+- `raw:0x…`: 32 bytes used directly as the ML-DSA key-generation seed. Use this to restore a `randomPqKey()` backup from tools/pq-js.
+- `env:NAME`: any of the above, read from environment variable `NAME`, so the secret isn't on the command line (or in shell history and `ps`).
+- `dev:anything`: blake2_256 of the string. It's guessable, so only use it on local test chains.
 
 ## End-to-end test on a local chain
 

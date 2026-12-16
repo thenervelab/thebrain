@@ -361,11 +361,13 @@ fn owner_can_rotate_their_pq_key() {
 
 		// Only bound accounts can rotate.
 		let (pk, proof) = proof_for(&who, &new);
+		signs(&who);
 		assert_eq!(
 			PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk.clone(), proof.clone()),
 			Err(pallet_pq_keys::Error::<Runtime>::NotBound.into())
 		);
 		bind(&who, &old);
+		signs(&who);
 
 		// The new key must come with its own proof of possession.
 		let (_, old_proof) = proof_for(&who, &old);
@@ -373,6 +375,7 @@ fn owner_can_rotate_their_pq_key() {
 			PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk.clone(), old_proof),
 			Err(pallet_pq_keys::Error::<Runtime>::InvalidProof.into())
 		);
+		signs(&who);
 		assert_ok!(PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof));
 		assert!(signs_as(&who, By::Pq(&new)));
 		assert!(!signs_as(&who, By::Pq(&old)));
@@ -440,6 +443,99 @@ fn the_freeze_needs_the_sudo_key_bound_first() {
 		);
 		bind(&sudo, &PqKey::new(5));
 		assert_ok!(PqKeys::set_classical_frozen(RuntimeOrigin::root(), true));
+	});
+}
+
+#[test]
+fn a_delegate_cannot_rotate_the_accounts_pq_key() {
+	ext().execute_with(|| {
+		let (_, real) = alice();
+		let delegate = account(2);
+		let thief_key = PqKey::new(3);
+		add_proxy(&real, &delegate);
+		bind(&real, &PqKey::new(1));
+		// A delegate with its own PQ key passes the delegate rule...
+		bind(&delegate, &PqKey::new(2));
+		let (pk, proof) = proof_for(&real, &thief_key);
+		let rotate = RuntimeCall::PqKeys(pallet_pq_keys::Call::rotate_pq_key { public: pk, proof });
+
+		// ...but the rotate isn't `real`'s own extrinsic, so it is refused (Any proxy).
+		signs(&delegate);
+		assert_ok!(Proxy::proxy(
+			RuntimeOrigin::signed(delegate.clone()),
+			MultiAddress::Id(real.clone()),
+			None,
+			Box::new(rotate.clone()),
+		));
+		System::assert_last_event(
+			pallet_proxy::Event::ProxyExecuted {
+				result: Err(pallet_pq_keys::Error::<Runtime>::NotDirectSigner.into()),
+			}
+			.into(),
+		);
+		assert!(!signs_as(&real, By::Pq(&thief_key)));
+
+		// A NonTransfer proxy can't even reach PqKeys.
+		assert_ok!(Proxy::add_proxy(
+			RuntimeOrigin::signed(real.clone()),
+			MultiAddress::Id(account(4)),
+			ProxyType::NonTransfer,
+			0
+		));
+		fund(&account(4));
+		bind(&account(4), &PqKey::new(4));
+		signs(&account(4));
+		assert_ok!(Proxy::proxy(
+			RuntimeOrigin::signed(account(4)),
+			MultiAddress::Id(real.clone()),
+			None,
+			Box::new(rotate),
+		));
+		System::assert_last_event(
+			pallet_proxy::Event::ProxyExecuted {
+				result: Err(frame_system::Error::<Runtime>::CallFiltered.into()),
+			}
+			.into(),
+		);
+		assert!(!signs_as(&real, By::Pq(&thief_key)));
+	});
+}
+
+#[test]
+fn under_the_freeze_sudo_cannot_lock_itself_out() {
+	ext().execute_with(|| {
+		let (_, sudo) = alice();
+		let unbound = account(8);
+		let bound = account(9);
+		assert_ok!(Sudo::set_key(RuntimeOrigin::root(), sudo.clone().into()));
+		bind(&sudo, &PqKey::new(5));
+		bind(&bound, &PqKey::new(6));
+		assert_ok!(PqKeys::set_classical_frozen(RuntimeOrigin::root(), true));
+
+		let set_key = |who: &AccountId| RuntimeCall::Sudo(pallet_sudo::Call::set_key { new: who.clone().into() });
+		let filtered = |call: RuntimeCall| {
+			call.dispatch(RuntimeOrigin::signed(sudo.clone())).unwrap_err().error
+				== frame_system::Error::<Runtime>::CallFiltered.into()
+		};
+		assert!(filtered(set_key(&unbound)));
+		assert!(filtered(RuntimeCall::Sudo(pallet_sudo::Call::remove_key {})));
+		// Also when wrapped: Root's inner calls skip the call filter.
+		let wrapped = RuntimeCall::Sudo(pallet_sudo::Call::sudo {
+			call: Box::new(RuntimeCall::Utility(pallet_utility::Call::batch_all {
+				calls: vec![RuntimeCall::System(frame_system::Call::remark { remark: vec![] }), set_key(&unbound)],
+			})),
+		});
+		assert!(filtered(wrapped));
+		assert_eq!(SudoKeyOf::get(), Some(sudo.clone()));
+
+		// Handing sudo to a bound account is fine.
+		assert_ok!(set_key(&bound).dispatch(RuntimeOrigin::signed(sudo.clone())));
+		assert_eq!(SudoKeyOf::get(), Some(bound.clone()));
+
+		// Without the freeze, nothing changes.
+		assert_ok!(PqKeys::set_classical_frozen(RuntimeOrigin::root(), false));
+		assert_ok!(set_key(&unbound).dispatch(RuntimeOrigin::signed(bound)));
+		assert_eq!(SudoKeyOf::get(), Some(unbound));
 	});
 }
 
@@ -516,6 +612,7 @@ fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 
 		// Rotation keeps the one deposit.
 		let (pk, proof) = proof_for(&who, &PqKey::new(2));
+		signs(&who);
 		assert_ok!(PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof));
 		assert_eq!(held(&who), PqBindDeposit::get());
 

@@ -64,7 +64,7 @@ pub mod pallet {
 	use crate::weights::WeightInfo;
 	use frame_support::{pallet_prelude::*, traits::Randomness};
 	use frame_system::{
-		offchain::{AppCrypto, SendTransactionTypes},
+		offchain::{AppCrypto, CreateSignedTransaction, SendSignedTransaction, SendTransactionTypes, Signer},
 		pallet_prelude::*,
 	};
 	use num_traits::float::FloatCore;
@@ -95,6 +95,7 @@ pub mod pallet {
 		+ pallet_marketplace::Config
 		+ pallet_timestamp::Config
 		+ SendTransactionTypes<Call<Self>>
+		+ CreateSignedTransaction<Call<Self>>
 		+ frame_system::offchain::SigningTypes
 		+ pallet_credits::Config
 		+ pallet_balances::Config
@@ -886,9 +887,11 @@ pub mod pallet {
 			recent_downtime_hours: u32,
 			block_number: BlockNumberFor<T>,
 		) -> Result<(), &'static str> {
-			// Call fn to get Signed Hex
-			let hex_result = Self::get_hex_for_submit_metrics(
-				node_id,
+			// Signed by the runtime (`CreateSignedTransaction`), which signs with the account's
+			// PQ key once it is bound; the old RPC signer only knew sr25519.
+			let block_number: u32 = block_number.try_into().unwrap_or(0);
+			Self::send_signed(|| Call::metrics_data_update {
+				node_id: node_id.clone(),
 				storage_proof_time_ms,
 				latency_ms,
 				peer_count,
@@ -900,19 +903,20 @@ pub mod pallet {
 				consecutive_reliable_days,
 				recent_downtime_hours,
 				block_number,
-			)
+			})
 			.map_err(|e| {
-				log::error!("❌ Failed to get signed metrics hex: {:?}", e);
-				"Failed to get signed metrics hex"
-			})?;
+				log::error!("❌ Failed to submit the extrinsic for metrics: {}", e);
+				"Failed to submit the extrinsic for metrics"
+			})
+		}
 
-			let local_rpc_url = <T as pallet::Config>::LocalRpcUrl::get();
-			// Now use the hex_result in the function
-			UtilsPallet::<T>::submit_to_chain(&local_rpc_url, &hex_result).map_err(|e| {
-				log::error!("❌ Failed to submit the extrinsic for hardware info: {:?}", e);
-				"Failed to submit the extrinsic for hardware info"
-			})?;
-			Ok(())
+		/// Signs `call` with the node's `hips` key and submits it from the offchain worker.
+		fn send_signed(call: impl Fn() -> Call<T>) -> Result<(), &'static str> {
+			match Signer::<T, <T as Config>::AuthorityId>::any_account().send_signed_transaction(|_| call()) {
+				Some((_, Ok(()))) => Ok(()),
+				Some((_, Err(()))) => Err("signing or submitting failed (a PQ-bound account needs its PQ key on this node)"),
+				None => Err("no hips key in the keystore"),
+			}
 		}
 
 		// update_block_time_update
@@ -922,24 +926,14 @@ pub mod pallet {
 		) -> Result<(), &'static str> {
 			match Self::fetch_hardware_info(node_type.clone()) {
 				Ok(hardware_info) => {
-					// Call fn to get Signed Hex
-					let hex_result = Self::get_hex_for_submit_hardware(node_id, hardware_info)
-						.map_err(|e| {
-							log::error!("❌ Failed to get signed weight hex: {:?}", e);
-							"Failed to get signed weight hex"
-						})?;
-
-					let local_rpc_url = <T as pallet::Config>::LocalRpcUrl::get();
-					// Now use the hex_result in the function
-					UtilsPallet::<T>::submit_to_chain(&local_rpc_url, &hex_result).map_err(
-						|e| {
-							log::error!(
-								"❌ Failed to submit the extrinsic for hardware info: {:?}",
-								e
-							);
-							"Failed to submit the extrinsic for hardware info"
-						},
-					)?;
+					Self::send_signed(|| Call::add_hardware_info {
+						node_id: node_id.clone(),
+						system_info: hardware_info.clone(),
+					})
+					.map_err(|e| {
+						log::error!("❌ Failed to submit the extrinsic for hardware info: {}", e);
+						"Failed to submit the extrinsic for hardware info"
+					})?;
 
 					log::info!("✅ Successfully submitted the signed extrinsic for hardware info");
 					Ok(())

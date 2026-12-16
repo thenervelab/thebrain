@@ -80,12 +80,12 @@ pub mod pallet {
 	use frame_support::storage::{with_transaction, TransactionOutcome};
 	use frame_support::traits::{Currency, ExistenceRequirement, ReservableCurrency};
 	use frame_system::{
-		offchain::{AppCrypto, SendTransactionTypes},
+		offchain::{AppCrypto, CreateSignedTransaction, SendSignedTransaction, SendTransactionTypes, Signer},
 		pallet_prelude::*,
 	};
 	use pallet_registration::NodeType;
 	use pallet_registration::Pallet as RegistrationPallet;
-	use pallet_utils::Pallet as UtilsPallet;
+	#[allow(unused_imports)]
 	use scale_info::prelude::string::String;
 	use serde_json::Value;
 	use sp_runtime::Saturating;
@@ -108,6 +108,7 @@ pub mod pallet {
 		+ pallet_metagraph::Config
 		+ pallet_staking::Config
 		+ SendTransactionTypes<Call<Self, I>>
+		+ CreateSignedTransaction<Call<Self, I>>
 		+ pallet_registration::Config
 		+ pallet_utils::Config
 		+ pallet_balances::Config
@@ -372,28 +373,24 @@ pub mod pallet {
 			_block_number: BlockNumberFor<T>,
 			ranking_instance_id: u32,
 		) -> Result<(), &'static str> {
-			// generate hex and call rpc
-			let hex_result = Self::get_hex_for_submit_rankings(
-				weights,
-				all_nodes_ss58,
-				node_ids,
-				node_types,
-				ranking_instance_id,
-			)
-			.map_err(|e| {
-				log::error!("❌ Failed to get signed rankings hex: {:?}", e);
-				"Failed to get signed rankings hex"
-			})?;
-
-			let local_rpc_url = <T as pallet::Config<I>>::LocalRpcUrl::get();
-			// Now use the hex_result in the function
-			UtilsPallet::<T>::submit_to_chain(&local_rpc_url, &hex_result).map_err(|e| {
-				log::error!("❌ Failed to submit the extrinsic for rankings info: {:?}", e);
-				"Failed to submit the extrinsic for rankings info"
-			})?;
-
-			// Return a successful `Result`
-			Ok(())
+			// Signed by the runtime (`CreateSignedTransaction`), which signs with the account's
+			// PQ key once it is bound; the old RPC signer only knew sr25519. This instance's own
+			// call, so `ranking_instance_id` no longer picks the pallet.
+			let _ = ranking_instance_id;
+			let call = Call::<T, I>::update_rankings { weights, all_nodes_ss58, node_ids, node_types };
+			match Signer::<T, <T as Config<I>>::AuthorityId>::any_account().send_signed_transaction(|_| call.clone()) {
+				Some((_, Ok(()))) => Ok(()),
+				Some((_, Err(()))) => {
+					log::error!(
+						"❌ Failed to submit the extrinsic for rankings info (a PQ-bound account needs its PQ key on this node)"
+					);
+					Err("Failed to submit the extrinsic for rankings info")
+				},
+				None => {
+					log::error!("❌ No hips key in the keystore to sign rankings with");
+					Err("Failed to submit the extrinsic for rankings info")
+				},
+			}
 		}
 
 		pub fn get_hex_for_submit_rankings(

@@ -23,6 +23,8 @@ seed = blake2b-256("hippius/pq/keygen/v1" ‖ mini-secret ‖ for each junction:
 
 - The mini-secret is what the mnemonic (and its `///password`) turns into, the same 32 bytes sr25519 keys come from. A `0x` 32-byte seed is used as-is, and `//Alice` means the dev phrase.
 - An attacker who breaks sr25519 learns the expanded signing scalar, not the mini-secret behind it, so the PQ key stays safe.
+- Only for sr25519 and ed25519 accounts. For an ecdsa account the mini-secret is the secp256k1 secret key, so `derivePqKey(suri, { type: 'ecdsa' })` throws: use `randomPqKey()` for those.
+- A node's `hips` account must stay bound to the key derived from its keystore secret URI, because the node derives that key to sign its reports. Never bind or rotate a node account to any other key (for example `randomPqKey()`): the node would stop sending its offchain transactions.
 - Every derivation path (`//hippius//1`) gives a different PQ key.
 - `tools/pq-cli` uses the same derivation. Both have the same test vectors (`test/derive.test.js`, `tools/pq-cli/src/main.rs`).
 
@@ -66,11 +68,19 @@ npm run report -- wss://rpc.hippius.network --json     # for dashboards and aler
 ```
 
 Read-only. It says whether the classical freeze is safe, and why not if it isn't. Ready needs all three:
-- **Every account that must keep working is bound:** sudo, council, session validators, the owner of every registered node that isn't degraded (its node's off-chain worker signs reports with that key; `--all` lists them), validator proxies, and the pallets' service and admin lists (marketplace, arion, compute-scoring, alpha-bridge, hippocampus, registration, metagraph). Each unbound one is listed with its role.
-- **Bound accounts hold at least `--min-value` % of issuance** (default 99).
+- **Every account that must keep working is bound:**
+  - sudo, council, and session and staking validators (active or waiting), with their controllers;
+  - the owner of every registered node that isn't degraded (its node's off-chain worker signs reports with that key; `--all` lists them);
+  - the pallets' service and admin lists: marketplace (including its sudo key and subscription canceller), arion, compute-scoring, alpha-bridge, hippocampus, registration and metagraph;
+  - the proxies of all of these.
+
+  Each unbound one is listed with its role. If a role list can't be read (renamed or removed), the report says NOT READY.
+- **Bound accounts hold at least `--min-value` % of the bindable value** (default 99). Pallet accounts (`modl…`) can't bind, so they don't count. Pass `--exclude <file>` (one address per line) for other accounts that can't bind: multisigs, pure proxies, EVM-mapped accounts.
 - **At least `--min-active` % of active accounts are bound** (default 95). Active means it has sent a transaction and holds at least 1 UNIT.
 
-It also reports the share of stake bonded by bound stashes, and the largest unbound active accounts. It reads large maps a page at a time, so it is safe to run against the public RPC. EVM-mapped accounts aren't counted.
+It also reports the share of stake bonded by bound stashes, and the largest unbound accounts, including cold storage (nonce 0). It reads large maps a page at a time, so it is safe to run against the public RPC.
+
+**EVM funds:** EVM-mapped accounts can't bind, and the freeze stops Ethereum transactions. Funds held by EVM accounts are stuck from the freeze until an EVM migration path exists. Decide on that before turning the freeze on.
 
 ## What gets signed
 

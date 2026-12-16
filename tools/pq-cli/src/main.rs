@@ -8,8 +8,9 @@
 //!
 //! Transactions are built from the runtime's own types and submitted over JSON-RPC.
 //! PQ seeds: a secret URI (mnemonic, `0x` seed or `//Alice`, with paths and `///password`)
-//! derives the PQ key the way wallets do (`pq_seed_from_suri`, same as `tools/pq-js`). Any other
-//! string is hashed with blake2_256: a dev-only shortcut for tests.
+//! derives the PQ key the way wallets do (`pq_seed_from_suri`, same as `tools/pq-js`); `raw:0x…`
+//! is a key-generation seed used as is; `env:NAME` reads either from the environment; `dev:…` is
+//! hashed with blake2_256, a guessable shortcut for local tests.
 
 use clap::{Parser, Subcommand};
 use codec::{Decode, Encode};
@@ -107,14 +108,25 @@ enum Cmd {
 struct PqKey(ml_dsa_65::PrivateKey, Vec<u8>);
 
 impl PqKey {
-	/// A secret URI (mnemonic, `0x` seed, `//Alice`, with `/soft`, `//hard`, `///password`)
-	/// gives the wallet derivation, [`pq_seed_from_suri`]. Any other string is hashed: a
-	/// dev-only shortcut for tests.
+	/// What `--pq-seed` takes:
+	/// - a secret URI (mnemonic, `0x` seed, `//Alice`, with `/soft`, `//hard`, `///password`):
+	///   the wallet derivation, [`pq_seed_from_suri`];
+	/// - `raw:0x…`: 32 bytes used as the ML-DSA key-generation seed itself, e.g. a
+	///   `randomPqKey()` backup from tools/pq-js;
+	/// - `env:NAME`: any of these, read from the environment variable NAME (keeps it off argv);
+	/// - `dev:anything`: blake2_256 of the string. Guessable: local test chains only.
 	fn from_seed(seed: &str) -> Self {
-		let xi = if seed.starts_with("//") || seed.starts_with("0x") || seed.contains(' ') {
-			pq_seed_from_suri(seed).unwrap_or_else(|e| panic!("PQ seed: {e}"))
+		if let Some(var) = seed.strip_prefix("env:") {
+			let value = std::env::var(var).unwrap_or_else(|_| panic!("PQ seed: ${var} is not set"));
+			return Self::from_seed(&value);
+		}
+		let xi = if let Some(raw) = seed.strip_prefix("raw:") {
+			let bytes = hex::decode(raw.trim_start_matches("0x")).unwrap_or_else(|e| panic!("PQ seed: raw seed: {e}"));
+			<[u8; 32]>::try_from(bytes).unwrap_or_else(|_| panic!("PQ seed: a raw seed is 32 bytes"))
+		} else if let Some(dev) = seed.strip_prefix("dev:") {
+			blake2_256(dev.as_bytes())
 		} else {
-			blake2_256(seed.as_bytes())
+			pq_seed_from_suri(seed).unwrap_or_else(|e| panic!("PQ seed: {e} (use raw:0x… or dev:… for other seeds)"))
 		};
 		let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&xi);
 		Self(sk, pk.into_bytes().to_vec())
