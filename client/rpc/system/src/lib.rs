@@ -8,7 +8,14 @@ pub use rpc_core_system::{
 use sp_api::ProvideRuntimeApi;
 use sp_blockchain::HeaderBackend;
 use sp_runtime::traits::Block as BlockT;
-use std::{collections::HashSet, fs, process::Command, process::Stdio, sync::Arc};
+use std::{
+	collections::HashSet,
+	fs,
+	process::Command,
+	process::Stdio,
+	sync::{Arc, Mutex},
+	time::{Duration, Instant},
+};
 use sysinfo::{Disks, Networks, System};
 
 /// Function to count running VMs
@@ -274,12 +281,19 @@ fn get_disk_info() -> Result<Vec<DiskDetails>, std::io::Error> {
 /// Net API implementation.
 pub struct SystemInfoImpl<B: BlockT, C> {
 	_client: Arc<C>,
+	/// The last answer and when it was built. Building one runs about ten host commands, so
+	/// callers within [`CACHE_TTL`] get the cached answer instead.
+	cache: Arc<Mutex<Option<(Instant, SystemInfo)>>>,
 	_phantom_data: std::marker::PhantomData<B>,
 }
 
+/// How long a `sys_getSystemInfo` answer is reused. The node's offchain worker asks far less
+/// often than this.
+const CACHE_TTL: Duration = Duration::from_secs(60);
+
 impl<B: BlockT, C> SystemInfoImpl<B, C> {
 	pub fn new(_client: Arc<C>) -> Self {
-		Self { _client, _phantom_data: Default::default() }
+		Self { _client, cache: Default::default(), _phantom_data: Default::default() }
 	}
 }
 
@@ -291,6 +305,22 @@ where
 	C: HeaderBackend<B> + Send + Sync,
 {
 	fn get_system_info(&self) -> RpcResult<SystemInfo> {
+		// Held across the build, so concurrent callers wait for one build instead of each
+		// starting their own.
+		let mut cache = self.cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+		if let Some((built, info)) = cache.as_ref() {
+			if built.elapsed() < CACHE_TTL {
+				return Ok(info.clone());
+			}
+		}
+		let info = build_system_info()?;
+		*cache = Some((Instant::now(), info.clone()));
+		Ok(info)
+	}
+}
+
+fn build_system_info() -> RpcResult<SystemInfo> {
+	{
 		let mut sev_enabled = false;
 		if let Ok(cpuinfo) = fs::read_to_string("/proc/cpuinfo") {
 			if cpuinfo.contains("sev") {

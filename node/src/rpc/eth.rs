@@ -268,10 +268,13 @@ where
 		.into_rpc(),
 	)?;
 
-	// Host details and image pulls are for the node's own operator: served only when unsafe
-	// calls are allowed (RPC on localhost, or --rpc-methods unsafe).
+	// Always served: the execution-unit offchain worker reads it over HTTP from this node, and
+	// with `--rpc-external` every caller (localhost included) is denied unsafe calls. Its answer
+	// is what the node publishes on chain anyway; answers are cached so calls stay cheap.
+	io.merge(SystemInfoImpl::new(client.clone()).into_rpc())?;
+	// Image pulls are for the node's own operator: served only when unsafe calls are allowed
+	// (RPC on localhost, or `--rpc-methods unsafe`).
 	if matches!(deny_unsafe, DenyUnsafe::No) {
-		io.merge(SystemInfoImpl::new(client.clone()).into_rpc())?;
 		io.merge(DockerRegistryImpl::new(client.clone()).into_rpc())?;
 	}
 	io.merge(NodeMetricsImpl::new(client.clone(), deny_unsafe).into_rpc())?;
