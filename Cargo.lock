@@ -6919,6 +6919,7 @@ dependencies = [
  "frame-system",
  "log",
  "pallet-arion",
+ "pallet-proxy 37.0.0",
  "pallet-registration",
  "pallet-utils",
  "parity-scale-codec",
