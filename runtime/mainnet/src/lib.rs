@@ -31,6 +31,8 @@ pub mod precompiles;
 pub mod signed_extensions;
 #[cfg(test)]
 mod fee_tests;
+#[cfg(test)]
+mod set_weights_tests;
 pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;

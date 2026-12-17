@@ -7,6 +7,8 @@ mod mock;
 #[cfg(test)]
 mod tests;
 
+pub mod set_weights;
+
 // #[cfg(feature = "runtime-benchmarks")]
 // mod benchmarking;
 
@@ -694,7 +696,7 @@ pub mod pallet {
 			let rpc_url = T::FinneyRpcUrl::get();
 
 			// Call get_signed weight hex to get the hex string
-			let hex_result = Self::get_signed_weight_hex("http://127.0.0.1:9944", block_number)
+			let hex_result = Self::get_signed_weight_hex(block_number)
 				.map_err(|e| {
 					log::error!("❌ Failed to get signed weight hex: {:?}", e);
 					"Failed to get signed weight hex"
@@ -794,8 +796,9 @@ pub mod pallet {
 			Ok(value)
 		}
 
+		/// Updates the rankings, then builds and signs (with the node's `hips` key) the
+		/// `set_weights` extrinsic for finney, as hex.
 		pub fn get_signed_weight_hex(
-			rpc_url: &str,
 			block_number: BlockNumberFor<T>,
 		) -> Result<String, http::Error> {
 			let (
@@ -905,97 +908,59 @@ pub mod pallet {
 				Err(_) => T::Versionkey::get().try_into().unwrap_or(0), // Convert to u16 if needed
 			};
 
-			let weights_string = all_weights_on_bittensor
-				.iter()
-				.map(|w| w.to_string())
-				.collect::<Vec<_>>()
-				.join(", ");
-			let dests_string = all_dests_on_bittensor
-				.iter()
-				.map(|d| d.to_string())
-				.collect::<Vec<_>>()
-				.join(", ");
-			let net_uid = T::NetUid::get();
-			let net_uid_string = format!("{}", net_uid);
-			let version_key = format!("{}", version_key_res);
-			let default_spec_version = T::DefaultSpecVersion::get();
-			let default_genesis_hash = T::DefaultGenesisHash::get();
-			let finney_rpc_url = T::FinneyRpcUrl::get(); // Get the Finney RPC URL
-
-			let rpc_payload = format!(
-				r#"{{
-                    "jsonrpc": "2.0",
-                    "method": "submit_weights",
-                    "params": [{{
-                        "netuid": {},
-                        "dests": [{}],
-                        "weights": [{}],
-                        "version_key": {},
-                        "default_spec_version": {},
-                        "default_genesis_hash": "{}",
-                        "finney_api_url": "{}"
-                    }}],
-                    "id": 1
-                }}"#,
-				net_uid_string,
-				dests_string,
-				weights_string,
-				version_key,
-				default_spec_version,
-				default_genesis_hash,
-				finney_rpc_url
+			let call = crate::set_weights::call(
+				T::NetUid::get(),
+				&all_dests_on_bittensor,
+				&all_weights_on_bittensor,
+				version_key_res as u64,
 			);
+			let extrinsic = crate::set_weights::sign(&call, |key| {
+				// finney's spec version and genesis hash, falling back to the configured
+				// ones; the nonce must come from finney.
+				let spec_version = Self::finney_rpc("state_getRuntimeVersion", "[]")
+					.ok()
+					.and_then(|r| r.get("specVersion").and_then(Value::as_u64))
+					.map(|v| v as u32)
+					.unwrap_or_else(T::DefaultSpecVersion::get);
+				let genesis = Self::finney_rpc("chain_getBlockHash", "[0]")
+					.ok()
+					.and_then(|r| r.as_str().map(String::from))
+					.unwrap_or_else(|| String::from(T::DefaultGenesisHash::get()));
+				let genesis_hash: [u8; 32] =
+					hex::decode(genesis.trim_start_matches("0x")).ok()?.try_into().ok()?;
+				let account = AccountId32::from(<[u8; 32]>::try_from(AsRef::<[u8]>::as_ref(key)).ok()?).to_ss58check();
+				let nonce = Self::finney_rpc("system_accountNextIndex", &format!("[\"{}\"]", account))
+					.map_err(|_| log::error!("❌ Can't read the hips account's nonce on finney"))
+					.ok()?
+					.as_u64()?;
+				Some(crate::set_weights::Chain { spec_version, genesis_hash, nonce })
+			})
+			.ok_or_else(|| {
+				log::error!("❌ No hips key to sign set_weights with, or finney unreachable");
+				http::Error::Unknown
+			})?;
+			Ok(hex::encode(extrinsic))
+		}
 
-			// Convert the JSON value to a string
-			let rpc_payload_string = rpc_payload.to_string();
-
+		/// A JSON-RPC call to finney; returns its `result`.
+		fn finney_rpc(method: &str, params: &str) -> Result<Value, http::Error> {
+			let payload = format!(
+				r#"{{"id":1,"jsonrpc":"2.0","method":"{}","params":{}}}"#,
+				method, params
+			);
 			let deadline = sp_io::offchain::timestamp().add(Duration::from_millis(2_000));
-
-			let body = vec![rpc_payload_string];
-			let request = sp_runtime::offchain::http::Request::post(rpc_url, body);
-
-			let pending = request
+			let pending = sp_runtime::offchain::http::Request::post(T::FinneyRpcUrl::get(), vec![payload])
 				.add_header("Content-Type", "application/json")
 				.deadline(deadline)
 				.send()
-				.map_err(|err| {
-					log::error!("❌ Error making Request: {:?}", err);
-					sp_runtime::offchain::http::Error::IoError
-				})?;
-
-			let response = pending.try_wait(deadline).map_err(|err| {
-				log::error!("❌ Error getting Response: {:?}", err);
-				sp_runtime::offchain::http::Error::DeadlineReached
-			})??;
-
+				.map_err(|_| http::Error::IoError)?;
+			let response = pending.try_wait(deadline).map_err(|_| http::Error::DeadlineReached)??;
 			if response.code != 200 {
-				log::error!("❌ RPC call failed with status code: {}", response.code);
 				return Err(http::Error::Unknown);
 			}
-
 			let body = response.body().collect::<Vec<u8>>();
-			let body_str = sp_std::str::from_utf8(&body).map_err(|_| {
-				log::error!("❌ Response body is not valid UTF-8");
-				http::Error::Unknown
-			})?;
-
-			// Parse the JSON response
-			let json_response: Value = serde_json::from_str(body_str).map_err(|_| {
-				log::error!("❌ Failed to parse JSON response");
-				http::Error::Unknown
-			})?;
-
-			// Extract the hex string from the result field
-			let hex_result = json_response
-				.get("result")
-				.and_then(Value::as_str) // Get the result as a string
-				.ok_or_else(|| {
-					log::error!("❌ 'result' field not found in response");
-					http::Error::Unknown
-				})?;
-
-			// Return the hex string
-			Ok(hex_result.to_string())
+			let json: Value = serde_json::from_slice(&body).map_err(|_| http::Error::Unknown)?;
+			json.get("result").cloned().ok_or(http::Error::Unknown)
 		}
 
 		pub fn submit_to_chain(rpc_url: &str, encoded_call_data: &str) -> Result<(), http::Error> {

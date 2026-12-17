@@ -180,6 +180,7 @@ xcm-executor = { workspace = true }
 polkadot-parachain-primitives = { workspace = true }
 
 [dev-dependencies]
+sp-keystore = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 # Integration tests compute expected payouts with the same money math the
 # pallets use on-chain.
