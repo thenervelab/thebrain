@@ -283,3 +283,26 @@ fn a_non_transfer_proxy_cannot_give_the_node_away() {
 	let accept = RuntimeCall::Registration(pallet_registration::Call::accept_node_owner { node_id: b"n1".to_vec() });
 	assert!(ProxyType::NonTransfer.filter(&accept));
 }
+
+#[test]
+fn a_trusted_validators_hotkey_reports_for_it_whoever_else_lists_the_hotkey() {
+	ext().execute_with(|| {
+		pallet_registration::DeregistrationEnabled::<Runtime>::put(true);
+		let (t0, hotkey, other) = (trusted(0), acc(50), acc(51));
+		node(&t0, b"v0", NodeType::Validator);
+		node(&other, b"a-first", NodeType::Validator);
+		node(&acc(1), b"target", NodeType::StorageMiner);
+		for who in [&t0, &hotkey, &other] {
+			let _ = Balances::make_free_balance_be(who, 1_000 * UNIT);
+		}
+		assert_ok!(Proxy::add_proxy(RuntimeOrigin::signed(t0.clone()), MultiAddress::Id(hotkey.clone()), ProxyType::NonTransfer, 0));
+		// Another validator owner lists the same hotkey as its own delegate.
+		assert_ok!(Proxy::add_proxy(RuntimeOrigin::signed(other.clone()), MultiAddress::Id(hotkey.clone()), ProxyType::NonTransfer, 0));
+
+		assert_ok!(report(&hotkey, &[b"target"]));
+		assert_eq!(TemporaryDeregistrationReports::<Runtime>::get(&t0).len(), 1);
+		assert!(TemporaryDeregistrationReports::<Runtime>::get(&other).is_empty());
+		// The other owner's own delegate isn't trusted.
+		assert_noop!(report(&acc(52), &[b"target"]), Error::<Runtime>::NotTrustedReporter);
+	});
+}

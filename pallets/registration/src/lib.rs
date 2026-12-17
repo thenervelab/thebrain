@@ -1004,8 +1004,7 @@ pub mod pallet {
 				Error::<T>::ReportTooLarge
 			);
 
-			let main_account = Self::resolve_deregistration_reporter(&who)?;
-			ensure!(pallet_utils::is_trusted_validator(&main_account), Error::<T>::NotTrustedReporter);
+			let main_account = Self::trusted_reporter(&who).ok_or(Error::<T>::NotTrustedReporter)?;
 			let node_info =
 				Self::get_registered_node_for_owner(&main_account).ok_or(Error::<T>::NodeNotRegistered)?;
 			ensure!(node_info.node_type == NodeType::Validator, Error::<T>::InvalidNodeType);
@@ -1125,6 +1124,21 @@ pub mod pallet {
 		) {
 			ColdkeyNodeRegistrationV2::<T>::insert(node_id.clone(), Some(node_info));
 			Self::owner_to_node_add(owner, &node_id);
+		}
+
+		/// The trusted validator `who` reports for: itself, or the trusted validator that made
+		/// `who` its proxy (no delay). Only the trusted validators' own proxy lists are looked at,
+		/// so nobody else can claim `who` as their delegate and redirect its reports.
+		fn trusted_reporter(who: &T::AccountId) -> Option<T::AccountId> {
+			if pallet_utils::is_trusted_validator(who) {
+				return Some(who.clone());
+			}
+			pallet_utils::TRUSTED_VALIDATORS.iter().find_map(|ss58| {
+				let bytes = sp_runtime::AccountId32::from_ss58check(ss58).ok()?;
+				let trusted = T::AccountId::decode(&mut AsRef::<[u8]>::as_ref(&bytes)).ok()?;
+				let (proxies, _) = pallet_proxy::Pallet::<T>::proxies(&trusted);
+				proxies.iter().any(|p| &p.delegate == who && p.delay.is_zero()).then_some(trusted)
+			})
 		}
 
 		/// A degraded node stays registered (its files are moved off it), but it no longer counts
@@ -1377,16 +1391,6 @@ pub mod pallet {
 			}
 
 			Ok(main_account)
-		}
-
-		/// Validator owner used for deregistration report storage and consensus (one identity per validator).
-		fn resolve_deregistration_reporter(
-			issuer: &T::AccountId,
-		) -> Result<T::AccountId, DispatchError> {
-			Ok(match Self::get_primary_account(issuer)? {
-				Some(owner) => owner,
-				None => issuer.clone(),
-			})
 		}
 
 		pub fn get_chain_decimals() -> u32 {
