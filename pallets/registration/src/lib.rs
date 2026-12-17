@@ -574,6 +574,9 @@ pub mod pallet {
 				Error::<T>::PublicKeyMismatch
 			);
 
+			// The registration is keyed by `node_id`, so it must name the peer id just proven.
+			ensure!(Self::node_id_matches_peer_id(&node_id, &node_id_hex), Error::<T>::NodeIdMismatch);
+
 			// Mark challenge used (replay protection)
 			UsedChallenges::<T>::insert(ch_hash, ch.expires_at);
 
@@ -1389,6 +1392,37 @@ pub mod pallet {
 		}
 
 		// Add this function to verify that a public key corresponds to a peer ID
+		/// Clients store a node either under its raw peer id bytes or its base58 string
+		/// (`12D3KooW…`); both name the same peer.
+		pub fn node_id_matches_peer_id(node_id: &[u8], peer_id: &[u8]) -> bool {
+			node_id == peer_id || node_id == Self::base58(peer_id).as_slice()
+		}
+
+		/// Bitcoin-alphabet base58, as libp2p prints peer ids.
+		fn base58(input: &[u8]) -> Vec<u8> {
+			const ALPHABET: &[u8; 58] =
+				b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+			let zeros = input.iter().take_while(|b| **b == 0).count();
+			// Little-endian base-58 digits of the big-endian input.
+			let mut digits: Vec<u8> = Vec::with_capacity(input.len() * 138 / 100 + 1);
+			for &byte in &input[zeros..] {
+				let mut carry = byte as u32;
+				for d in digits.iter_mut() {
+					carry += (*d as u32) << 8;
+					*d = (carry % 58) as u8;
+					carry /= 58;
+				}
+				while carry > 0 {
+					digits.push((carry % 58) as u8);
+					carry /= 58;
+				}
+			}
+			let mut out = Vec::with_capacity(zeros + digits.len());
+			out.extend(core::iter::repeat(b'1').take(zeros));
+			out.extend(digits.iter().rev().map(|d| ALPHABET[*d as usize]));
+			out
+		}
+
 		fn verify_peer_id(public_key: &[u8], peer_id: &[u8], key_type: Libp2pKeyType) -> bool {
 			match key_type {
 				Libp2pKeyType::Ed25519 => {
