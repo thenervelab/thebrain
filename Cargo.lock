@@ -3943,7 +3943,6 @@ dependencies = [
  "rpc-system",
  "rpc-trace",
  "rpc-txpool",
- "rpc-weight",
  "sc-basic-authorship",
  "sc-chain-spec",
  "sc-cli",
@@ -6036,24 +6035,6 @@ dependencies = [
  "blake2 0.8.1",
  "chacha",
  "keystream",
-]
-
-[[package]]
-name = "lite-json"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd0e787ffe1153141a0f6f6d759fdf1cc34b1226e088444523812fd412a5cca2"
-dependencies = [
- "lite-parser",
-]
-
-[[package]]
-name = "lite-parser"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d5f9dc37c52d889a21fd701983d02bb6a84f852c5140a6c80ef4557f7dc29e"
-dependencies = [
- "paste",
 ]
 
 [[package]]
@@ -10316,25 +10297,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rpc-core-weight"
-version = "0.1.0"
-dependencies = [
- "client-evm-tracing",
- "ethereum",
- "ethereum-types",
- "fc-rpc-core",
- "futures 0.3.31",
- "jsonrpsee",
- "parity-scale-codec",
- "rpc-core-types",
- "scale-info",
- "serde",
- "serde_json",
- "sp-core 34.0.0 (git+https://github.com/paritytech/polkadot-sdk?branch=stable2407)",
- "sp-runtime 39.0.3",
-]
-
-[[package]]
 name = "rpc-debug"
 version = "0.1.0"
 dependencies = [
@@ -10565,49 +10527,6 @@ dependencies = [
  "sp-api",
  "sp-blockchain",
  "sp-runtime 39.0.3",
-]
-
-[[package]]
-name = "rpc-weight"
-version = "0.1.0"
-dependencies = [
- "client-evm-tracing",
- "ethereum",
- "ethereum-types",
- "fc-api",
- "fc-db",
- "fc-rpc",
- "fc-storage",
- "fp-rpc",
- "futures 0.3.31",
- "hex",
- "hex-literal 0.4.1",
- "hippius-primitives",
- "if-addrs 0.6.7",
- "jsonrpsee",
- "lite-json",
- "log",
- "parity-scale-codec",
- "reqwest",
- "rpc-core-types",
- "rpc-core-weight",
- "sc-client-api",
- "sc-keystore",
- "sc-network",
- "sc-utils",
- "serde_json",
- "sp-api",
- "sp-block-builder",
- "sp-blockchain",
- "sp-core 34.0.0 (git+https://github.com/paritytech/polkadot-sdk?branch=stable2407)",
- "sp-core-hashing",
- "sp-io 38.0.1",
- "sp-keyring",
- "sp-keystore 0.40.0 (git+https://github.com/paritytech/polkadot-sdk?branch=stable2407)",
- "sp-runtime 39.0.3",
- "sp-std 14.0.0 (git+https://github.com/paritytech/polkadot-sdk?branch=stable2407)",
- "sysinfo",
- "tokio",
 ]
 
 [[package]]
@@ -13022,21 +12941,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sp-core-hashing"
-version = "9.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ee599a8399448e65197f9a6cee338ad192e9023e35e31f22382964c3c174c68"
-dependencies = [
- "blake2b_simd",
- "byteorder",
- "digest 0.10.7",
- "sha2 0.10.8",
- "sha3",
- "sp-std 8.0.0",
- "twox-hash",
-]
-
-[[package]]
 name = "sp-crypto-hashing"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13528,12 +13432,6 @@ dependencies = [
  "thiserror 1.0.69",
  "x25519-dalek",
 ]
-
-[[package]]
-name = "sp-std"
-version = "8.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53458e3c57df53698b3401ec0934bea8e8cfce034816873c0b0abbd83d7bac0d"
 
 [[package]]
 name = "sp-std"

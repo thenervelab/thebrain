@@ -184,12 +184,12 @@ polkadot-parachain-primitives = { workspace = true }
 [dev-dependencies]
 # Calls the EVM precompiles end to end (MockHandle).
 precompile-utils = { workspace = true, features = ["std", "testing"] }
+sp-keystore = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
 # Integration tests compute expected payouts with the same money math the
 # pallets use on-chain.
 payment-math = { workspace = true, features = ["std"] }
 fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
-sp-keystore = { workspace = true, features = ["std"] }
 ethereum = { workspace = true, features = ["std"] }
 
 [features]

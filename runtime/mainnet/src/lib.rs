@@ -40,6 +40,8 @@ mod fee_tests;
 mod evm_gas_tests;
 #[cfg(test)]
 mod account_profile_tests;
+#[cfg(test)]
+mod set_weights_tests;
 pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;
@@ -672,7 +674,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92033,
+	spec_version: 92034,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
