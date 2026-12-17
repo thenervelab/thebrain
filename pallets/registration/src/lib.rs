@@ -910,6 +910,9 @@ pub mod pallet {
 			new_owner: T::AccountId,
 		) -> DispatchResultWithPostInfo {
 			ensure_root(origin)?;
+			// An owner with two nodes loses both to the duplicate-owner sweep in on_initialize.
+			ensure!(!Self::is_owner_node_registered(&new_owner), Error::<T>::OwnerAlreadyRegistered);
+			ensure!(!Self::is_account_banned(&new_owner), Error::<T>::AccountBanned);
 			Self::do_swap_node_owner(&node_id, &new_owner)?;
 			Ok(().into())
 		}
@@ -979,8 +982,13 @@ pub mod pallet {
 		/// holder can register a validator node, so counting them would let one party register
 		/// several and deregister anyone.
 		#[pallet::call_index(12)]
+		// The reporter's list is read and written whole: up to MAX_REPORTS_PER_REPORTER entries.
 		#[pallet::weight((
 			crate::rw_weight::<T>(6, 2)
+				.saturating_add(Weight::from_parts(
+					0,
+					(crate::MAX_REPORTS_PER_REPORTER as u64).saturating_mul(crate::MAX_NODE_ID_LEN as u64 + 8),
+				))
 				.saturating_add(crate::rw_weight::<T>(0, 0).saturating_mul(node_ids.len().min(crate::MAX_REPORT_NODES as usize) as u64)),
 			Pays::Yes
 		))]

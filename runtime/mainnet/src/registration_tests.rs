@@ -256,3 +256,30 @@ fn the_migration_takes_degraded_nodes_out_of_owner_to_node() {
 		assert!(Registration::is_owner_node_registered(&acc(2)));
 	});
 }
+
+#[test]
+fn root_cannot_give_a_second_node_to_an_owner() {
+	ext().execute_with(|| {
+		let (a, b) = (acc(1), acc(2));
+		node(&a, b"n1", NodeType::StorageMiner);
+		node(&b, b"n2", NodeType::StorageMiner);
+		// Two nodes for `b` would get both removed by the duplicate-owner sweep.
+		assert_noop!(
+			Registration::swap_node_owner(RuntimeOrigin::root(), b"n1".to_vec(), b.clone()),
+			Error::<Runtime>::OwnerAlreadyRegistered
+		);
+	});
+}
+
+#[test]
+fn a_non_transfer_proxy_cannot_give_the_node_away() {
+	use frame_support::traits::InstanceFilter;
+	let offer = RuntimeCall::Registration(pallet_registration::Call::offer_node_owner {
+		node_id: b"n1".to_vec(),
+		new_owner: acc(9),
+	});
+	assert!(!ProxyType::NonTransfer.filter(&offer));
+	assert!(ProxyType::Any.filter(&offer));
+	let accept = RuntimeCall::Registration(pallet_registration::Call::accept_node_owner { node_id: b"n1".to_vec() });
+	assert!(ProxyType::NonTransfer.filter(&accept));
+}

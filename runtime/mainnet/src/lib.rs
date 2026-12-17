@@ -2323,6 +2323,8 @@ impl InstanceFilter<RuntimeCall> for ProxyType {
 					// Converts the principal's native balance into credits.
 					| RuntimeCall::Marketplace(pallet_marketplace::Call::buy_credits { .. })
 					| RuntimeCall::AlphaBridge(pallet_alpha_bridge::Call::withdraw { .. })
+					// Offering the node to another owner gives it away.
+					| RuntimeCall::Registration(pallet_registration::Call::offer_node_owner { .. })
 			),
 			ProxyType::Governance => matches!(
 				c,
