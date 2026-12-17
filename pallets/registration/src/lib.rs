@@ -1212,6 +1212,12 @@ pub mod pallet {
 			active_storage_miners
 		}
 
+		/// Whether `who` is a proxy delegate of `delegator` (any type, any delay, as
+		/// [`Self::get_primary_account`] resolves). One `Proxies` read.
+		pub fn is_proxy_delegate_of(delegator: &T::AccountId, who: &T::AccountId) -> bool {
+			pallet_proxy::Pallet::<T>::proxies(delegator).0.iter().any(|p| &p.delegate == who)
+		}
+
 		pub fn get_primary_account(
 			proxy: &T::AccountId,
 		) -> Result<Option<T::AccountId>, DispatchError> {
