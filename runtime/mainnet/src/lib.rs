@@ -27,6 +27,8 @@ pub mod impls;
 pub mod migrations;
 #[cfg(test)]
 mod fee_free_tests;
+#[cfg(test)]
+mod registration_tests;
 pub mod precompiles;
 pub mod signed_extensions;
 pub mod pq_signature;
@@ -670,7 +672,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92031,
+	spec_version: 92035,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
@@ -1869,6 +1871,8 @@ parameter_types! {
 	pub const ComputeMinerInitialFee: Balance = 150_000_000_000; // 150 tokens
 	pub const GpuMinerInitialFee: Balance = 150_000_000_000; // 150 tokens
 	pub const ReportRequestsClearInterval : u32 = 1000;
+	/// Node-owner swap offers expire after 7 days if not accepted.
+	pub const OwnerSwapOfferExpiry: BlockNumber = 7 * DAYS;
 }
 
 impl pallet_registration::Config for Runtime {
@@ -1893,6 +1897,7 @@ impl pallet_registration::Config for Runtime {
 	type ConsensusPeriod = ConsensusPeriod;
 	type EpochDuration = ConstU32<100>; // epoch pin checks clear duration
 	type ReportRequestsClearInterval = ReportRequestsClearInterval;
+	type OwnerSwapOfferExpiry = OwnerSwapOfferExpiry;
 }
 
 parameter_types! {
@@ -2340,6 +2345,8 @@ impl InstanceFilter<RuntimeCall> for ProxyType {
 					// Converts the principal's native balance into credits.
 					| RuntimeCall::Marketplace(pallet_marketplace::Call::buy_credits { .. })
 					| RuntimeCall::AlphaBridge(pallet_alpha_bridge::Call::withdraw { .. })
+					// Offering the node to another owner gives it away.
+					| RuntimeCall::Registration(pallet_registration::Call::offer_node_owner { .. })
 					// PQ key management is the account's own (the pallet also refuses it
 					// unless the account signed the extrinsic itself).
 					| RuntimeCall::PqKeys(..)
@@ -2515,6 +2522,7 @@ type Migrations = (
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
 	migrations::SeedArionAdminAccounts<Runtime>,
 	pallet_account_profile::migrations::InitUsedChallengeCount<Runtime>,
+	migrations::PruneDegradedFromOwnerToNode<Runtime>,
 );
 
 /// Block type as expected by this runtime.

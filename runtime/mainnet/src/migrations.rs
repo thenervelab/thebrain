@@ -626,3 +626,39 @@ mod rekey_slashes_tests {
 		});
 	}
 }
+
+/// Takes degraded nodes out of `Registration::OwnerToNode`. Degrading a node now does this (a
+/// degraded node no longer counts as its owner's node); this cleans up nodes degraded before.
+/// Idempotent, and only a few hundred nodes are registered; drop it after the upgrade.
+pub struct PruneDegradedFromOwnerToNode<T>(sp_std::marker::PhantomData<T>);
+
+impl<T> OnRuntimeUpgrade for PruneDegradedFromOwnerToNode<T>
+where
+	T: frame_system::Config + pallet_registration::Config,
+{
+	fn on_runtime_upgrade() -> Weight {
+		let (mut reads, mut writes) = (0u64, 0u64);
+		for (node_id, info) in pallet_registration::ColdkeyNodeRegistrationV2::<T>::iter() {
+			reads = reads.saturating_add(1);
+			let Some(info) = info else { continue };
+			if info.status != pallet_registration::Status::Degraded {
+				continue;
+			}
+			reads = reads.saturating_add(1);
+			pallet_registration::OwnerToNode::<T>::mutate_exists(&info.owner, |nodes| {
+				if let Some(list) = nodes.as_mut() {
+					let before = list.len();
+					list.retain(|n| n != &node_id);
+					if list.len() != before {
+						writes = writes.saturating_add(1);
+					}
+					if list.is_empty() {
+						*nodes = None;
+					}
+				}
+			});
+		}
+		log::info!(target: "runtime::migration", "PruneDegradedFromOwnerToNode: {writes} entries removed");
+		T::DbWeight::get().reads_writes(reads, writes)
+	}
+}

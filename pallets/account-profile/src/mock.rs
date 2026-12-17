@@ -88,6 +88,7 @@ impl pallet_registration::Config for Test {
 	type ConsensusPeriod = ConsensusPeriod;
 	type EpochDuration = ConstU32<100>; // epoch pin checks clear duration
 	type ReportRequestsClearInterval = ReportRequestsClearInterval;
+	type OwnerSwapOfferExpiry = frame_support::traits::ConstU64<100>;
 }
 
 // Implement SendTransactionTypes for Test

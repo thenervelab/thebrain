@@ -27,6 +27,22 @@ pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode
 }
 
 
+/// Most node ids one `submit_deregistration_report` takes.
+pub const MAX_REPORT_NODES: u32 = 64;
+/// Most pending deregistration reports one reporter can hold (until consensus or the epoch clear).
+pub const MAX_REPORTS_PER_REPORTER: u32 = 256;
+/// Longest node id a report may name (libp2p peer ids are ~52 bytes).
+pub const MAX_NODE_ID_LEN: u32 = 128;
+
+/// Weight of a call with `reads` reads and `writes` writes and little compute (no benchmark yet),
+/// with ~2.5 KB of proof per read (node records and owner lists are small).
+pub fn rw_weight<T: frame_system::Config>(reads: u64, writes: u64) -> frame_support::weights::Weight {
+	use frame_support::traits::Get;
+	T::DbWeight::get()
+		.reads_writes(reads, writes)
+		.saturating_add(frame_support::weights::Weight::from_parts(25_000_000, reads.saturating_mul(2_500)))
+}
+
 /// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
 /// some compute, so a block of these calls is bounded by weight as well as by length.
 pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
@@ -126,6 +142,10 @@ pub mod pallet {
 
 		#[pallet::constant]
 		type ReportRequestsClearInterval: Get<u32>;
+
+		/// How many blocks a node-owner swap offer stays open for the new owner to accept.
+		#[pallet::constant]
+		type OwnerSwapOfferExpiry: Get<BlockNumberFor<Self>>;
 	}
 
 	#[pallet::pallet]
@@ -250,9 +270,24 @@ pub mod pallet {
 	#[pallet::getter(fn is_deregistration_enabled)]
 	pub type DeregistrationEnabled<T: Config> = StorageValue<_, bool, ValueQuery>;
 
+	/// The node ids each owner has registered, without degraded ones: a degraded node no longer
+	/// counts as the owner's node (they can register a new one).
 	#[pallet::storage]
 	#[pallet::getter(fn owner_to_node)]
 	pub type OwnerToNode<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, Vec<Vec<u8>>>;
+
+	/// Open node-owner swap offers: node id -> (offering owner, proposed new owner, expiry). The
+	/// node only moves when the proposed owner accepts, and only while the offering owner still
+	/// owns it.
+	#[pallet::storage]
+	#[pallet::getter(fn pending_owner_swap)]
+	pub type PendingOwnerSwap<T: Config> = StorageMap<
+		_,
+		Blake2_128Concat,
+		Vec<u8>,
+		(T::AccountId, T::AccountId, BlockNumberFor<T>),
+		OptionQuery,
+	>;
 
 	#[pallet::event]
 	#[pallet::generate_deposit(pub fn deposit_event)]
@@ -295,6 +330,16 @@ pub mod pallet {
 		NodeOwnerSwapped {
 			node_id: Vec<u8>,
 			new_owner: T::AccountId,
+		},
+		/// The owner of `node_id` offered it to `new_owner`, who can accept until `expiry`.
+		NodeOwnerSwapOffered {
+			node_id: Vec<u8>,
+			new_owner: T::AccountId,
+			expiry: BlockNumberFor<T>,
+		},
+		/// The owner withdrew the open offer for `node_id`.
+		NodeOwnerSwapOfferCancelled {
+			node_id: Vec<u8>,
 		},
 		DeregistrationConsensusReached {
 			node_id: Vec<u8>,
@@ -370,6 +415,23 @@ pub mod pallet {
 		Unauthorized,
 		/// Paying registration fees via credits is temporarily disabled.
 		PayInCreditsDisabled,
+		/// No open owner-swap offer for this node.
+		NoPendingOwnerSwap,
+		/// Only the proposed new owner can accept the offer.
+		NotPendingNewOwner,
+		/// The offer expired; the owner has to offer again.
+		OwnerSwapOfferExpired,
+		/// The node changed owner since the offer was made, so the offer no longer counts.
+		OwnerSwapOfferStale,
+		/// A degraded node can't change owner.
+		NodeDegraded,
+		/// Only the trusted (Hippius-operated) validators can report nodes for deregistration.
+		NotTrustedReporter,
+		/// More than `MAX_REPORT_NODES` node ids in one report, or a node id longer than
+		/// `MAX_NODE_ID_LEN`.
+		ReportTooLarge,
+		/// The reporter already holds `MAX_REPORTS_PER_REPORTER` pending reports.
+		TooManyReports,
 	}
 
 	#[pallet::hooks]
@@ -399,10 +461,9 @@ pub mod pallet {
 
 			let consensus_period = <T as pallet::Config>::ConsensusPeriod::get();
 			if _n % consensus_period == 0u32.into() {
-				// Conservative: consensus touches reports + may unregister nodes.
-				reads = reads.saturating_add(10);
-				writes = writes.saturating_add(10);
-				Self::apply_deregistration_consensus();
+				let (r, w) = Self::apply_deregistration_consensus();
+				reads = reads.saturating_add(r);
+				writes = writes.saturating_add(w);
 			}
 			let epoch_clear_interval = <T as pallet::Config>::EpochDuration::get();
 			let first_epoch_block = 38u32.into(); // hardcoded or derived
@@ -428,7 +489,9 @@ pub mod pallet {
 				// Collect from ColdkeyNodeRegistrationV2
 				for (node_id, node_info) in ColdkeyNodeRegistrationV2::<T>::iter() {
 					reads = reads.saturating_add(1);
-					if let Some(info) = node_info {
+					// A degraded node isn't its owner's node any more (see `on_degraded`): an
+					// owner with a degraded node and a new one is not a duplicate.
+					if let Some(info) = node_info.filter(|i| i.status != Status::Degraded) {
 						all_registrations.push((node_id, info.owner.clone(), true));
 						*owner_node_counts.entry(info.owner).or_default() += 1;
 					}
@@ -453,7 +516,8 @@ pub mod pallet {
 							if is_coldkey {
 								ColdkeyNodeRegistrationV2::<T>::remove(&node_id);
 								Self::owner_to_node_remove(&owner, &node_id);
-								writes = writes.saturating_add(1);
+								PendingOwnerSwap::<T>::remove(&node_id);
+								writes = writes.saturating_add(3);
 							}
 						}
 					}
@@ -726,6 +790,7 @@ pub mod pallet {
 
 					// Update the status to Degraded
 					node_info.status = Status::Degraded;
+					Self::on_degraded(&node_info.owner, &node_id);
 
 					// Emit an event for the status update
 					Self::deposit_event(Event::NodeStatusUpdated {
@@ -834,88 +899,138 @@ pub mod pallet {
 			Ok(().into())
 		}
 
+		/// Root: moves `node_id` to `new_owner` without their consent (operator recovery).
+		/// Owners use `offer_node_owner` / `accept_node_owner`: a one-signature swap let an owner
+		/// park a node on any account, which then could never register its own node.
 		#[pallet::call_index(11)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::rw_weight::<T>(5, 4), Pays::Yes))]
 		pub fn swap_node_owner(
 			origin: OriginFor<T>,
 			node_id: Vec<u8>,
 			new_owner: T::AccountId,
 		) -> DispatchResultWithPostInfo {
-			let who = ensure_signed(origin)?;
-
-			// Retrieve the node information
-			let mut node_info = ColdkeyNodeRegistrationV2::<T>::get(&node_id)
-				.ok_or(Error::<T>::NodeNotRegistered)?;
-
-			// Ensure the caller is the current owner
-			ensure!(node_info.owner == who.clone(), Error::<T>::NotNodeOwner);
-
-			// Ensure the new owner is not banned
+			ensure_root(origin)?;
+			// An owner with two nodes loses both to the duplicate-owner sweep in on_initialize.
+			ensure!(!Self::is_owner_node_registered(&new_owner), Error::<T>::OwnerAlreadyRegistered);
 			ensure!(!Self::is_account_banned(&new_owner), Error::<T>::AccountBanned);
-
-			// Ensure the new owner is not already registered with another node
-			ensure!(
-				!Self::is_owner_node_registered(&new_owner),
-				Error::<T>::OwnerAlreadyRegistered
-			);
-
-			let old_owner = node_info.owner.clone();
-
-			// Update the owner
-			node_info.owner = new_owner.clone();
-
-			// Save the updated node information back to storage
-			ColdkeyNodeRegistrationV2::<T>::insert(node_id.clone(), Some(node_info));
-			Self::owner_to_node_remove(&old_owner, &node_id);
-			Self::owner_to_node_add(&new_owner, &node_id);
-
-			Self::deposit_event(Event::NodeOwnerSwapped { node_id, new_owner });
-
+			Self::do_swap_node_owner(&node_id, &new_owner)?;
 			Ok(().into())
 		}
 
+		/// Step 1 of an owner swap: the owner offers `node_id` to `new_owner`, who has
+		/// `OwnerSwapOfferExpiry` blocks to accept. Replaces any open offer for the node.
+		#[pallet::call_index(16)]
+		#[pallet::weight((crate::rw_weight::<T>(3, 1), Pays::Yes))]
+		pub fn offer_node_owner(
+			origin: OriginFor<T>,
+			node_id: Vec<u8>,
+			new_owner: T::AccountId,
+		) -> DispatchResultWithPostInfo {
+			let who = ensure_signed(origin)?;
+			let node_info = ColdkeyNodeRegistrationV2::<T>::get(&node_id)
+				.ok_or(Error::<T>::NodeNotRegistered)?;
+			ensure!(node_info.owner == who, Error::<T>::NotNodeOwner);
+			ensure!(node_info.status != Status::Degraded, Error::<T>::NodeDegraded);
+			// Checked again on accept; refusing here keeps hopeless offers out of storage.
+			ensure!(!Self::is_account_banned(&new_owner), Error::<T>::AccountBanned);
+			ensure!(!Self::is_owner_node_registered(&new_owner), Error::<T>::OwnerAlreadyRegistered);
+
+			let expiry = <frame_system::Pallet<T>>::block_number()
+				.saturating_add(T::OwnerSwapOfferExpiry::get());
+			PendingOwnerSwap::<T>::insert(&node_id, (who, new_owner.clone(), expiry));
+			Self::deposit_event(Event::NodeOwnerSwapOffered { node_id, new_owner, expiry });
+			Ok(().into())
+		}
+
+		/// Step 2 of an owner swap: the proposed new owner accepts, and the node moves to them.
+		#[pallet::call_index(17)]
+		#[pallet::weight((crate::rw_weight::<T>(6, 4), Pays::Yes))]
+		pub fn accept_node_owner(origin: OriginFor<T>, node_id: Vec<u8>) -> DispatchResultWithPostInfo {
+			let who = ensure_signed(origin)?;
+			let (offerer, new_owner, expiry) =
+				PendingOwnerSwap::<T>::get(&node_id).ok_or(Error::<T>::NoPendingOwnerSwap)?;
+			ensure!(new_owner == who, Error::<T>::NotPendingNewOwner);
+			ensure!(<frame_system::Pallet<T>>::block_number() <= expiry, Error::<T>::OwnerSwapOfferExpired);
+			let node_info = ColdkeyNodeRegistrationV2::<T>::get(&node_id)
+				.ok_or(Error::<T>::NodeNotRegistered)?;
+			// The node must still be the offerer's (not swapped by root, re-registered, ...).
+			ensure!(node_info.owner == offerer, Error::<T>::OwnerSwapOfferStale);
+			ensure!(node_info.status != Status::Degraded, Error::<T>::NodeDegraded);
+			ensure!(!Self::is_account_banned(&who), Error::<T>::AccountBanned);
+			ensure!(!Self::is_owner_node_registered(&who), Error::<T>::OwnerAlreadyRegistered);
+
+			Self::do_swap_node_owner(&node_id, &who)?;
+			Ok(().into())
+		}
+
+		/// The owner withdraws the open offer for `node_id`.
+		#[pallet::call_index(18)]
+		#[pallet::weight((crate::rw_weight::<T>(2, 1), Pays::Yes))]
+		pub fn cancel_node_owner_offer(origin: OriginFor<T>, node_id: Vec<u8>) -> DispatchResultWithPostInfo {
+			let who = ensure_signed(origin)?;
+			let node_info = ColdkeyNodeRegistrationV2::<T>::get(&node_id)
+				.ok_or(Error::<T>::NodeNotRegistered)?;
+			ensure!(node_info.owner == who, Error::<T>::NotNodeOwner);
+			ensure!(PendingOwnerSwap::<T>::take(&node_id).is_some(), Error::<T>::NoPendingOwnerSwap);
+			Self::deposit_event(Event::NodeOwnerSwapOfferCancelled { node_id });
+			Ok(().into())
+		}
+
+		/// A trusted validator reports nodes for deregistration. When `ConsensusThreshold`
+		/// different trusted validators have reported a node, it is deregistered (or degraded)
+		/// and its reports are cleared. Reports from anyone else are refused: any SN75 permit
+		/// holder can register a validator node, so counting them would let one party register
+		/// several and deregister anyone.
 		#[pallet::call_index(12)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		// The reporter's list is read and written whole: up to MAX_REPORTS_PER_REPORTER entries.
+		#[pallet::weight((
+			crate::rw_weight::<T>(6, 2)
+				.saturating_add(Weight::from_parts(
+					0,
+					(crate::MAX_REPORTS_PER_REPORTER as u64).saturating_mul(crate::MAX_NODE_ID_LEN as u64 + 8),
+				))
+				.saturating_add(crate::rw_weight::<T>(0, 0).saturating_mul(node_ids.len().min(crate::MAX_REPORT_NODES as usize) as u64)),
+			Pays::Yes
+		))]
 		pub fn submit_deregistration_report(
 			origin: OriginFor<T>,
 			node_ids: Vec<Vec<u8>>,
 		) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
-
-			// Check if de-registration is enabled
 			ensure!(Self::is_deregistration_enabled(), Error::<T>::DeregistrationDisabled);
-
-			let main_account = Self::resolve_deregistration_reporter(&who)?;
-			// Check if the node is registered and is a validator
-			let node_info = Self::get_registered_node_for_owner(&main_account);
-			ensure!(node_info.is_some(), Error::<T>::NodeNotRegistered);
-			let node_info = node_info.unwrap();
-			ensure!(node_info.node_type == NodeType::Validator, Error::<T>::InvalidNodeType);
-
-			// Rate limit: maximum storage requests per block per user
-			let max_requests_per_block = <T as pallet::Config>::MaxDeregRequestsPerPeriod::get();
-			let user_requests_count = ReportSubmissionCount::<T>::get(node_info.node_id.clone());
-			ensure!(user_requests_count <= max_requests_per_block, Error::<T>::TooManyRequests);
-
-			// Update user's storage requests count
-			ReportSubmissionCount::<T>::insert(
-				node_info.node_id.clone(),
-				user_requests_count.saturating_add(1),
+			ensure!(
+				node_ids.len() <= crate::MAX_REPORT_NODES as usize
+					&& node_ids.iter().all(|id| id.len() <= crate::MAX_NODE_ID_LEN as usize),
+				Error::<T>::ReportTooLarge
 			);
 
-			let current_block = <frame_system::Pallet<T>>::block_number();
-			let mut existing_reports = TemporaryDeregistrationReports::<T>::get(&main_account);
-			for node_id in node_ids {
-				let report =
-					DeregistrationReport { node_id: node_id.clone(), created_at: current_block };
-				log::info!(
-					"Submitting deregistration report for node id {}",
-					String::from_utf8_lossy(&node_id)
-				);
-				existing_reports.push(report);
-			}
-			TemporaryDeregistrationReports::<T>::insert(&main_account, existing_reports);
+			let main_account = Self::trusted_reporter(&who).ok_or(Error::<T>::NotTrustedReporter)?;
+			let node_info =
+				Self::get_registered_node_for_owner(&main_account).ok_or(Error::<T>::NodeNotRegistered)?;
+			ensure!(node_info.node_type == NodeType::Validator, Error::<T>::InvalidNodeType);
 
+			// Rate limit: at most `MaxDeregRequestsPerPeriod` reports per period.
+			let max_requests = <T as pallet::Config>::MaxDeregRequestsPerPeriod::get();
+			let count = ReportSubmissionCount::<T>::get(&node_info.node_id);
+			ensure!(count < max_requests, Error::<T>::TooManyRequests);
+			ReportSubmissionCount::<T>::insert(&node_info.node_id, count.saturating_add(1));
+
+			// One report per node and reporter.
+			let current_block = <frame_system::Pallet<T>>::block_number();
+			let mut reports = TemporaryDeregistrationReports::<T>::get(&main_account);
+			for node_id in node_ids {
+				if reports.iter().any(|r| r.node_id == node_id) {
+					continue;
+				}
+				ensure!(
+					reports.len() < crate::MAX_REPORTS_PER_REPORTER as usize,
+					Error::<T>::TooManyReports
+				);
+				reports.push(DeregistrationReport { node_id, created_at: current_block });
+			}
+			TemporaryDeregistrationReports::<T>::insert(&main_account, reports);
+
+			// The reporter is trusted, so this is refunded.
 			Ok(crate::validator_fee(&who, &main_account).into())
 		}
 
@@ -1009,6 +1124,42 @@ pub mod pallet {
 		) {
 			ColdkeyNodeRegistrationV2::<T>::insert(node_id.clone(), Some(node_info));
 			Self::owner_to_node_add(owner, &node_id);
+		}
+
+		/// The trusted validator `who` reports for: itself, or the trusted validator that made
+		/// `who` its proxy (no delay). Only the trusted validators' own proxy lists are looked at,
+		/// so nobody else can claim `who` as their delegate and redirect its reports.
+		fn trusted_reporter(who: &T::AccountId) -> Option<T::AccountId> {
+			if pallet_utils::is_trusted_validator(who) {
+				return Some(who.clone());
+			}
+			pallet_utils::TRUSTED_VALIDATORS.iter().find_map(|ss58| {
+				let bytes = sp_runtime::AccountId32::from_ss58check(ss58).ok()?;
+				let trusted = T::AccountId::decode(&mut AsRef::<[u8]>::as_ref(&bytes)).ok()?;
+				let (proxies, _) = pallet_proxy::Pallet::<T>::proxies(&trusted);
+				proxies.iter().any(|p| &p.delegate == who && p.delay.is_zero()).then_some(trusted)
+			})
+		}
+
+		/// A degraded node stays registered (its files are moved off it), but it no longer counts
+		/// as its owner's node, and any open owner-swap offer for it is dropped.
+		fn on_degraded(owner: &T::AccountId, node_id: &Vec<u8>) {
+			Self::owner_to_node_remove(owner, node_id);
+			PendingOwnerSwap::<T>::remove(node_id);
+		}
+
+		/// Moves `node_id` to `new_owner` (the caller checked who may). Drops any open offer.
+		fn do_swap_node_owner(node_id: &Vec<u8>, new_owner: &T::AccountId) -> DispatchResult {
+			let mut node_info =
+				ColdkeyNodeRegistrationV2::<T>::get(node_id).ok_or(Error::<T>::NodeNotRegistered)?;
+			ensure!(node_info.status != Status::Degraded, Error::<T>::NodeDegraded);
+			let old_owner = sp_std::mem::replace(&mut node_info.owner, new_owner.clone());
+			ColdkeyNodeRegistrationV2::<T>::insert(node_id, Some(node_info));
+			Self::owner_to_node_remove(&old_owner, node_id);
+			Self::owner_to_node_add(new_owner, node_id);
+			PendingOwnerSwap::<T>::remove(node_id);
+			Self::deposit_event(Event::NodeOwnerSwapped { node_id: node_id.clone(), new_owner: new_owner.clone() });
+			Ok(())
 		}
 
 		fn owner_to_node_add(owner: &T::AccountId, node_id: &Vec<u8>) {
@@ -1249,16 +1400,6 @@ pub mod pallet {
 			Ok(main_account)
 		}
 
-		/// Validator owner used for deregistration report storage and consensus (one identity per validator).
-		fn resolve_deregistration_reporter(
-			issuer: &T::AccountId,
-		) -> Result<T::AccountId, DispatchError> {
-			Ok(match Self::get_primary_account(issuer)? {
-				Some(owner) => owner,
-				None => issuer.clone(),
-			})
-		}
-
 		pub fn get_chain_decimals() -> u32 {
 			T::ChainDecimals::get()
 		}
@@ -1417,66 +1558,69 @@ pub mod pallet {
 			}
 		}
 
-		fn apply_deregistration_consensus() {
-			// Collect all reports from all validators
+		/// Unregisters every node that `ConsensusThreshold` different trusted validators have
+		/// reported, then clears the reports for it, and for nodes no longer registered, so they
+		/// can't count again (say, against the same node id registered anew). Other reports stay
+		/// until the epoch clear. Returns (reads, writes).
+		fn apply_deregistration_consensus() -> (u64, u64) {
+			let (mut reads, mut writes) = (0u64, 0u64);
 			let all_reports: Vec<(T::AccountId, Vec<DeregistrationReport<BlockNumberFor<T>>>)> =
 				TemporaryDeregistrationReports::<T>::iter().collect();
-
-			// Get threshold from registration config
+			reads = reads.saturating_add(all_reports.len() as u64);
+			if all_reports.is_empty() {
+				return (reads, writes);
+			}
 			let threshold = T::ConsensusThreshold::get();
 
-			// Group reports by node_id
-			let mut reports_by_node: sp_std::collections::btree_map::BTreeMap<
-				Vec<u8>,
-				Vec<(T::AccountId, DeregistrationReport<BlockNumberFor<T>>)>,
-			> = sp_std::collections::btree_map::BTreeMap::new();
-
-			for (validator_id, reports) in all_reports {
-				for report in reports {
-					reports_by_node
-						.entry(report.node_id.clone())
-						.or_insert_with(Vec::new)
-						.push((validator_id.clone(), report));
-				}
-			}
-
-			for (node_id, reports) in reports_by_node {
-				if reports.is_empty() {
+			// node id -> distinct trusted reporters. Reports are stored under the reporter's main
+			// account, so the key is checked as is (not resolved again: that scans every validator).
+			// Rows under any other account (older proxy-keyed rows, untrusted ones) never count.
+			let mut reporters_by_node: BTreeMap<Vec<u8>, sp_std::collections::btree_set::BTreeSet<T::AccountId>> =
+				BTreeMap::new();
+			for (reporter, reports) in &all_reports {
+				if !pallet_utils::is_trusted_validator(reporter) {
 					continue;
 				}
-
-				// One vote per validator owner (normalize proxy keys for legacy rows too).
-				let unique_validators: sp_std::collections::btree_set::BTreeSet<T::AccountId> =
-					reports
-						.iter()
-						.map(|(validator_id, _)| {
-							Self::resolve_deregistration_reporter(validator_id)
-								.unwrap_or_else(|_| validator_id.clone())
-						})
-						.collect();
-
-				let agreeing_validators = unique_validators.len() as u32;
-
-				log::info!(
-					"Node: {:?}, Total Reports: {}, Agreeing Validators: {}, Threshold: {}",
-					node_id,
-					reports.len(),
-					agreeing_validators,
-					threshold
-				);
-
-				if agreeing_validators >= threshold {
-					// Consensus reached, unregister the node
-					Self::do_unregister_main_node(node_id.clone());
-					Self::deposit_event(Event::<T>::DeregistrationConsensusReached {
-						node_id: node_id.clone(),
-					});
-				} else {
-					Self::deposit_event(Event::<T>::DeregistrationConsensusFailed {
-						node_id: node_id.clone(),
-					});
+				for report in reports {
+					reporters_by_node.entry(report.node_id.clone()).or_default().insert(reporter.clone());
 				}
 			}
+
+			let mut settled: sp_std::collections::btree_set::BTreeSet<Vec<u8>> = Default::default();
+			for (node_id, reporters) in reporters_by_node {
+				reads = reads.saturating_add(1);
+				if !ColdkeyNodeRegistrationV2::<T>::contains_key(&node_id) {
+					settled.insert(node_id);
+					continue;
+				}
+				if reporters.len() as u32 >= threshold {
+					Self::do_unregister_main_node(node_id.clone());
+					writes = writes.saturating_add(5);
+					Self::deposit_event(Event::<T>::DeregistrationConsensusReached { node_id: node_id.clone() });
+					settled.insert(node_id);
+				} else {
+					Self::deposit_event(Event::<T>::DeregistrationConsensusFailed { node_id });
+				}
+			}
+
+			// Rows that can never count are dropped too.
+			for (reporter, mut reports) in all_reports {
+				let before = reports.len();
+				if pallet_utils::is_trusted_validator(&reporter) {
+					reports.retain(|r| !settled.contains(&r.node_id));
+				} else {
+					reports.clear();
+				}
+				if reports.len() != before {
+					writes = writes.saturating_add(1);
+					if reports.is_empty() {
+						TemporaryDeregistrationReports::<T>::remove(&reporter);
+					} else {
+						TemporaryDeregistrationReports::<T>::insert(&reporter, reports);
+					}
+				}
+			}
+			(reads, writes)
 		}
 
 		/// Initialize fees for node types
@@ -1571,6 +1715,7 @@ pub mod pallet {
 			// Remove the main node's registration
 			// Note: LinkedNodes has been removed; sub-node cleanup is handled separately
 			ColdkeyNodeRegistrationV2::<T>::remove(node_id.clone());
+			PendingOwnerSwap::<T>::remove(&node_id);
 
 			// Keep OwnerToNode in sync
 			if let Some(owner) = owner {
@@ -1608,6 +1753,7 @@ pub mod pallet {
 					if node_info.node_type == NodeType::StorageMiner {
 						// Update status to Degraded for StorageMiner
 						node_info.status = Status::Degraded;
+						Self::on_degraded(&node_info.owner, &node_id);
 						ColdkeyNodeRegistrationV2::<T>::insert(&node_id, Some(node_info));
 
 						// Emit event for status update
