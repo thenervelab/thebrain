@@ -663,7 +663,7 @@ mod ocw {
 		let seed = pq_seed_from_suri(suri).unwrap();
 		let entry = node_seed_entry(&seed, who.as_ref());
 		sp_io::offchain::local_storage_set(StorageKind::PERSISTENT, &seed_key(who.as_ref()), &entry.value);
-		let public = sp_io::crypto::ecdsa_generate(WRAP_KEY_TYPE, Some(entry.wrap_suri.into_bytes()));
+		let public = sp_io::crypto::ed25519_generate(WRAP_KEY_TYPE, Some(entry.wrap_suri.into_bytes()));
 		assert_eq!(public, entry.wrap_public);
 	}
 

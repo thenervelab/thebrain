@@ -11,8 +11,9 @@
 //! wrapped ([`node_seed_entry`]): the unsafe `offchain_localStorageGet` RPC can read that
 //! storage, so it holds the seed XOR a pad that only a keystore key (type `hipq`, derived from
 //! the seed) can produce, and no RPC can read keystore secrets or sign with them. The entry names
-//! that key only by a hash of its public key: the pad is an ECDSA signature, so anyone holding
-//! the public key and able to break secp256k1 could rebuild it. The runtime's
+//! that key only by a hash of its public key. The pad is a (deterministic) Ed25519 signature: its
+//! nonce comes from the secret key's hash prefix, not from the scalar, so even someone who could
+//! recover the scalar from the public key (a broken curve) could not rebuild it. The runtime's
 //! `create_transaction` unwraps it when the signer is bound ([`Pallet::ocw_signature`]).
 //!
 //! With `--pq-auto-bind`, the node also binds each unbound keystore account it holds a seed for
@@ -75,21 +76,22 @@ pub fn seed_key(account: &[u8]) -> Vec<u8> {
 	[SEED_PREFIX, account].concat()
 }
 
-/// Key type of the node's seed-wrapping key (ecdsa), kept in the node keystore.
+/// Key type of the node's seed-wrapping key (ed25519), kept in the node keystore.
 pub const WRAP_KEY_TYPE: sp_core::crypto::KeyTypeId = sp_core::crypto::KeyTypeId(*b"hipq");
 /// Stored seed: blake2-256 of the wrapping key's public key (32 bytes) ‖ seed XOR pad (32 bytes).
 /// Only the hash: the public key itself stays in the keystore (as the key file's name).
 const WRAPPED_LEN: usize = 32 + 32;
 
 /// How a stored seed names its wrapping key.
-pub fn wrap_key_tag(public: &sp_core::ecdsa::Public) -> [u8; 32] {
+pub fn wrap_key_tag(public: &sp_core::ed25519::Public) -> [u8; 32] {
 	sp_io::hashing::blake2_256(public.as_ref())
 }
 
-/// What the wrapping key signs (prehashed) for `account`. ECDSA signing is deterministic
-/// (RFC 6979), so the signature, hashed, is a fixed pad only the keystore key can reproduce.
+/// What the wrapping key signs for `account`. Ed25519 signing is deterministic (RFC 8032), so
+/// the signature, hashed, is a fixed pad only the keystore key can reproduce: its nonce comes
+/// from SHA-512(secret)'s second half, which the public key doesn't determine.
 pub fn wrap_message(account: &[u8]) -> [u8; 32] {
-	sp_io::hashing::blake2_256(&[b"hippius/pq/seed-wrap/v1".as_slice(), account].concat())
+	sp_io::hashing::blake2_256(&[b"hippius/pq/seed-wrap/v2".as_slice(), account].concat())
 }
 
 fn xor_pad(signature: &[u8], data: &[u8; 32]) -> [u8; 32] {
@@ -102,16 +104,16 @@ fn xor_pad(signature: &[u8], data: &[u8; 32]) -> [u8; 32] {
 #[cfg(feature = "std")]
 pub struct NodeSeedEntry {
 	pub wrap_suri: String,
-	pub wrap_public: sp_core::ecdsa::Public,
+	pub wrap_public: sp_core::ed25519::Public,
 	pub value: Vec<u8>,
 }
 
 #[cfg(feature = "std")]
 pub fn node_seed_entry(seed: &[u8; 32], account: &[u8]) -> NodeSeedEntry {
-	use sp_core::{ecdsa, Pair as _};
-	let secret = sp_io::hashing::blake2_256(&[b"hippius/pq/seed-wrap-key/v1".as_slice(), seed].concat());
-	let pair = ecdsa::Pair::from_seed(&secret);
-	let signature = pair.sign_prehashed(&wrap_message(account));
+	use sp_core::{ed25519, Pair as _};
+	let secret = sp_io::hashing::blake2_256(&[b"hippius/pq/seed-wrap-key/v2".as_slice(), seed].concat());
+	let pair = ed25519::Pair::from_seed(&secret);
+	let signature = pair.sign(&wrap_message(account));
 	let mut value = wrap_key_tag(&pair.public()).to_vec();
 	value.extend_from_slice(&xor_pad(signature.as_ref(), seed));
 	NodeSeedEntry { wrap_suri: format!("0x{}", hex::encode(secret)), wrap_public: pair.public(), value }
@@ -175,10 +177,10 @@ impl<T: Config> Pallet<T> {
 		if value.len() != WRAPPED_LEN {
 			return None;
 		}
-		let public = sp_io::crypto::ecdsa_public_keys(WRAP_KEY_TYPE)
+		let public = sp_io::crypto::ed25519_public_keys(WRAP_KEY_TYPE)
 			.into_iter()
 			.find(|p| wrap_key_tag(p)[..] == value[..32])?;
-		let signature = sp_io::crypto::ecdsa_sign_prehashed(WRAP_KEY_TYPE, &public, &wrap_message(&account))?;
+		let signature = sp_io::crypto::ed25519_sign(WRAP_KEY_TYPE, &public, &wrap_message(&account))?;
 		Some(xor_pad(signature.as_ref(), &value[32..].try_into().ok()?))
 	}
 
@@ -323,10 +325,16 @@ mod tests {
 		let keystore = MemoryKeystore::new();
 		keystore.insert(WRAP_KEY_TYPE, &entry.wrap_suri, entry.wrap_public.as_ref()).unwrap();
 		let signature = keystore
-			.ecdsa_sign_prehashed(WRAP_KEY_TYPE, &entry.wrap_public, &wrap_message(&account))
+			.ed25519_sign(WRAP_KEY_TYPE, &entry.wrap_public, &wrap_message(&account))
 			.unwrap()
 			.unwrap();
 		assert_eq!(xor_pad(signature.as_ref(), &entry.value[32..].try_into().unwrap()), seed);
+		// The same signature every time (RFC 8032 is deterministic), so the pad is stable.
+		let again = keystore
+			.ed25519_sign(WRAP_KEY_TYPE, &entry.wrap_public, &wrap_message(&account))
+			.unwrap()
+			.unwrap();
+		assert_eq!(signature, again);
 	}
 
 	#[test]
