@@ -31,6 +31,8 @@ pub mod precompiles;
 pub mod signed_extensions;
 #[cfg(test)]
 mod fee_tests;
+#[cfg(test)]
+mod evm_deploy_tests;
 pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;
@@ -2500,6 +2502,23 @@ pub type Executive = frame_executive::Executive<
 	Migrations,
 >;
 
+/// Whether `call` is an Ethereum transaction that deploys a contract from an address outside
+/// `EVM::WhitelistedCreators`. `pallet_ethereum` runs transactions with `validate = false`, so
+/// the EVM runner never checks the whitelist for them; this applies it to that path. Root
+/// manages the list with `EVM::set_whitelist`.
+pub fn deploy_not_whitelisted(call: &pallet_ethereum::Call<Runtime>, source: &H160) -> bool {
+	let pallet_ethereum::Call::transact { transaction } = call else {
+		return false;
+	};
+	let action = match transaction {
+		EthereumTransaction::Legacy(t) => &t.action,
+		EthereumTransaction::EIP2930(t) => &t.action,
+		EthereumTransaction::EIP1559(t) => &t.action,
+	};
+	matches!(action, pallet_ethereum::TransactionAction::Create) &&
+		!pallet_evm::WhitelistedCreators::<Runtime>::get().contains(source)
+}
+
 impl fp_self_contained::SelfContainedCall for RuntimeCall {
 	type SignedInfo = H160;
 
@@ -2524,7 +2543,12 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
 		len: usize,
 	) -> Option<TransactionValidity> {
 		match self {
-			RuntimeCall::Ethereum(call) => call.validate_self_contained(info, dispatch_info, len),
+			RuntimeCall::Ethereum(call) => {
+				if deploy_not_whitelisted(call, info) {
+					return Some(Err(sp_runtime::transaction_validity::InvalidTransaction::Call.into()));
+				}
+				call.validate_self_contained(info, dispatch_info, len)
+			},
 			_ => None,
 		}
 	}
@@ -2537,6 +2561,9 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
 	) -> Option<Result<(), TransactionValidityError>> {
 		match self {
 			RuntimeCall::Ethereum(call) => {
+				if deploy_not_whitelisted(call, info) {
+					return Some(Err(sp_runtime::transaction_validity::InvalidTransaction::Call.into()));
+				}
 				call.pre_dispatch_self_contained(info, dispatch_info, len)
 			},
 			_ => None,
