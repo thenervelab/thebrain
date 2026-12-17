@@ -75,7 +75,7 @@ Read-only. It says whether the classical freeze is safe, and why not if it isn't
   - the proxies of all of these.
 
   Each unbound one is listed with its role. If a role list can't be read (renamed or removed), the report says NOT READY.
-- **Bound accounts hold at least `--min-value` % of the bindable value** (default 99). Pallet accounts (`modl…`) can't bind, so they don't count. Pass `--exclude <file>` (one address per line) for other accounts that can't bind: multisigs, pure proxies, EVM-mapped accounts.
+- **Bound accounts hold at least `--min-value` % of the bindable value** (default 99). Pallet accounts (`modl…`) and sealed accounts can't bind, so they don't count. Pass `--exclude <file>` (one address per line) for other keyless accounts not sealed yet (better: seal them, below).
 - **At least `--min-active` % of active accounts are bound** (default 95). Active means it has sent a transaction and holds at least 1 UNIT.
 
 It also reports the share of stake bonded by bound stashes, and the largest unbound accounts, including cold storage (nonce 0). It reads large maps a page at a time, so it is safe to run against the public RPC.
@@ -84,10 +84,20 @@ It also reports the share of stake bonded by bound stashes, and the largest unbo
 
 The recovery path that exists today is one root call per account:
 1. The owner makes an ML-DSA-65 key (`randomPqKey()`, or pq-cli) and a bind proof for the mapped account, `0x…` → its `HashedAddressMapping` SS58 address.
-2. Root calls `pqKeys.forceSetPqKey(mapped, public, proof)`, with `proof` from `forceSetProof(api, mapped, key)`. The proof means root can't set a key the owner doesn't hold.
+2. Root sends `utility.batchAll([pqKeys.unsealAccounts([mapped]), pqKeys.forceSetPqKey(mapped, public, proof)])`, with `proof` from `forceSetProof(api, mapped, key)` (mapped accounts are sealed on their first Ethereum transaction). The proof means root can't set a key the owner doesn't hold.
 3. The owner moves the funds out with a PQ-signed substrate transaction from the mapped account (`balances.transferKeepAlive` to their bound account).
 
 The owner has to prove they own the `0x…` address before root acts, for example a signed message checked off-chain.
+
+## Sealed (keyless) accounts
+
+Pure proxies, multisig and `as_derivative` accounts and EVM-mapped accounts have no key, but their IDs can be valid sr25519/ed25519 points, so a large quantum computer could find a key for one and sign as it (or bind its own PQ key first). Sealed accounts (`pqKeys.sealed`) accept no signature at all and can't bind; proxies, multisig approvals and EVM calls still work. The runtime seals:
+
+- a pure proxy when `proxy.createPure` makes it;
+- a multisig or `as_derivative` account when a signed extrinsic first acts through it (also inside `utility` batches and `proxy.proxy`; at most 4 per extrinsic);
+- an EVM-mapped account on its first Ethereum transaction.
+
+Keyless accounts made earlier and not used since should be sealed by root before the freeze: `pqKeys.sealAccounts([…])` (up to 256 per call). `pqKeys.unsealAccounts` undoes a mistake.
 
 ## What gets signed
 

@@ -24,6 +24,9 @@ pub const BIND_CONTEXT: &[u8] = b"hippius/pq/bind/v2";
 pub const ROTATE_CONTEXT: &[u8] = b"hippius/pq/rotate/v1";
 pub const FORCE_SET_CONTEXT: &[u8] = b"hippius/pq/force-set/v1";
 
+/// Most accounts one `seal_accounts` or `unseal_accounts` call takes.
+pub const MAX_SEAL_BATCH: u32 = 256;
+
 /// What a proof of possession is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ProofOf {
@@ -136,6 +139,16 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type ClassicalFrozen<T: Config> = StorageValue<_, bool, ValueQuery>;
 
+	/// Keyless accounts: pure proxies, multisig and `as_derivative` accounts, the accounts
+	/// EVM addresses map to. Their IDs are hashes nobody holds a key for, but many are valid
+	/// sr25519/ed25519 points, so a large enough quantum computer could find a key and sign as
+	/// them (or bind a PQ key of its own first). A sealed account accepts no signature at all,
+	/// classical or ML-DSA, and can't bind; it's still controlled the way it was made to be
+	/// (proxy, multisig, EVM). The runtime seals them as they're created or first used, and
+	/// root can seal existing ones with [`Pallet::seal_accounts`].
+	#[pallet::storage]
+	pub type Sealed<T: Config> = StorageMap<_, Blake2_128Concat, T::AccountId, (), OptionQuery>;
+
 	/// The signer of the extrinsic being dispatched, set by the runtime's signed extension for
 	/// the length of the dispatch (never committed: cleared after it). `bind_pq_key` and
 	/// `rotate_pq_key` must be called by this account itself, not through a proxy, multisig or
@@ -156,6 +169,10 @@ pub mod pallet {
 		PqKeyForceSet { who: T::AccountId },
 		/// Root switched the classical-signature freeze on or off.
 		ClassicalFrozenSet { frozen: bool },
+		/// `who` was sealed: no signature for it is accepted any more (see [`Sealed`]).
+		AccountSealed { who: T::AccountId },
+		/// Root unsealed `who`.
+		AccountUnsealed { who: T::AccountId },
 	}
 
 	#[pallet::error]
@@ -171,6 +188,9 @@ pub mod pallet {
 		NotBound,
 		/// The freeze needs the Root key (see [`Config::RootKey`]) to have a bound key first.
 		RootKeyNotBound,
+		/// The account is sealed (keyless): it can't sign or have a key bound. Root can unseal
+		/// it with `unseal_accounts` if it was sealed by mistake.
+		Sealed,
 	}
 
 	#[pallet::call]
@@ -184,6 +204,7 @@ pub mod pallet {
 			let who = ensure_signed(origin)?;
 			ensure!(ExtrinsicSigner::<T>::get().as_ref() == Some(&who), Error::<T>::NotDirectSigner);
 			ensure!(!PqKeyOf::<T>::contains_key(&who), Error::<T>::AlreadyBound);
+			ensure!(!Self::is_sealed(&who), Error::<T>::Sealed);
 			Self::ensure_proof(&who, &public, &proof, ProofOf::Bind)?;
 			let deposit = T::BindDeposit::get();
 			T::Currency::hold(&HoldReason::BindDeposit.into(), &who, deposit)?;
@@ -222,6 +243,7 @@ pub mod pallet {
 			proof: PqSignature,
 		) -> DispatchResult {
 			ensure_root(origin)?;
+			ensure!(!Self::is_sealed(&who), Error::<T>::Sealed);
 			Self::ensure_proof(&who, &public, &proof, ProofOf::ForceSet)?;
 			PqKeyOf::<T>::insert(&who, public);
 			Self::deposit_event(Event::PqKeyForceSet { who });
@@ -240,6 +262,39 @@ pub mod pallet {
 			}
 			ClassicalFrozen::<T>::put(frozen);
 			Self::deposit_event(Event::ClassicalFrozenSet { frozen });
+			Ok(())
+		}
+
+		/// Root: seals keyless accounts that already exist (pure proxies, multisig accounts,
+		/// EVM-mapped accounts made before sealing started). See [`Sealed`]. Accounts already
+		/// sealed are skipped.
+		#[pallet::call_index(4)]
+		#[pallet::weight(<T as Config>::WeightInfo::seal_accounts(accounts.len() as u32))]
+		pub fn seal_accounts(
+			origin: OriginFor<T>,
+			accounts: BoundedVec<T::AccountId, ConstU32<MAX_SEAL_BATCH>>,
+		) -> DispatchResult {
+			ensure_root(origin)?;
+			for who in accounts {
+				Self::seal(&who);
+			}
+			Ok(())
+		}
+
+		/// Root: unseals accounts sealed by mistake. They can sign classically again (if the
+		/// freeze is off) and bind a key.
+		#[pallet::call_index(5)]
+		#[pallet::weight(<T as Config>::WeightInfo::unseal_accounts(accounts.len() as u32))]
+		pub fn unseal_accounts(
+			origin: OriginFor<T>,
+			accounts: BoundedVec<T::AccountId, ConstU32<MAX_SEAL_BATCH>>,
+		) -> DispatchResult {
+			ensure_root(origin)?;
+			for who in accounts {
+				if Sealed::<T>::take(&who).is_some() {
+					Self::deposit_event(Event::AccountUnsealed { who });
+				}
+			}
 			Ok(())
 		}
 	}
@@ -271,9 +326,25 @@ pub mod pallet {
 			PqKeyOf::<T>::contains_key(who)
 		}
 
-		/// Whether `who` may sign a transaction with a classical key: unbound, and no freeze.
+		/// Whether `who` may sign a transaction with a classical key: unbound, not sealed, and
+		/// no freeze.
 		pub fn classical_allowed(who: &T::AccountId) -> bool {
-			!ClassicalFrozen::<T>::get() && !Self::is_bound(who)
+			!ClassicalFrozen::<T>::get() && !Self::is_bound(who) && !Self::is_sealed(who)
+		}
+
+		pub fn is_sealed(who: &T::AccountId) -> bool {
+			Sealed::<T>::contains_key(who)
+		}
+
+		/// Seals `who` (see [`Sealed`]). Returns whether it was newly sealed (one read, and a
+		/// write if so).
+		pub fn seal(who: &T::AccountId) -> bool {
+			if Self::is_sealed(who) {
+				return false;
+			}
+			Sealed::<T>::insert(who, ());
+			Self::deposit_event(Event::AccountSealed { who: who.clone() });
+			true
 		}
 
 		fn ensure_proof(who: &T::AccountId, public: &PqPublicKey, proof: &PqSignature, op: ProofOf) -> DispatchResult {
@@ -282,9 +353,11 @@ pub mod pallet {
 			Ok(())
 		}
 
-		/// Verifies a transaction signature against `who`'s bound key. False if `who` is unbound.
+		/// Verifies a transaction signature against `who`'s bound key. False if `who` is unbound
+		/// or sealed.
 		pub fn verify_tx(who: &T::AccountId, sig: &[u8], msg: &[u8]) -> bool {
-			PqKeyOf::<T>::get(who).map_or(false, |pk| verify_ml_dsa_65(&pk, sig, msg, TX_CONTEXT))
+			!Self::is_sealed(who)
+				&& PqKeyOf::<T>::get(who).map_or(false, |pk| verify_ml_dsa_65(&pk, sig, msg, TX_CONTEXT))
 		}
 	}
 }

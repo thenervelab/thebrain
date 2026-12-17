@@ -80,6 +80,8 @@ proof  = ML-DSA-65.Sign(sk, genesis_hash(32) ‖ account_id(32), ctx = "hippius/
 - Binding holds a deposit (`api.consts.pqKeys.bindDeposit`, 1 UNIT), so the account needs that much free balance.
 - There is no unbind. Before binding, tell the user that this wallet (or another that supports this spec) will be the only way to sign for the account from then on.
 
+A **sealed** account (`PqKeys.Sealed` has an entry; pure proxies, multisig and EVM-mapped accounts) accepts no signature, classical or PQ, and can't bind (`PqKeys::Sealed` error). Wallets should not offer to bind or sign for one.
+
 To rotate, use `PqKeys.rotate_pq_key(public, proof)` (call index 1). It's signed with the **current** PQ key, and the proof is made with the **new** key over a different message and context:
 
 ```

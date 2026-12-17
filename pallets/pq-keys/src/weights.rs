@@ -18,16 +18,18 @@ pub trait WeightInfo {
 	fn rotate_pq_key() -> Weight;
 	fn force_set_pq_key() -> Weight;
 	fn set_classical_frozen() -> Weight;
+	fn seal_accounts(n: u32) -> Weight;
+	fn unseal_accounts(n: u32) -> Weight;
 }
 
 /// Weights using runtime `DbWeight`.
 pub struct SubstrateWeight<T>(PhantomData<T>);
 impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Measured 1034 µs on the testnet validator (with the bind deposit).
-	/// Storage: PqKeyOf (r:1 w:1), System::BlockHash (r:1), Balances::Holds (r:1 w:1).
+	/// Storage: PqKeyOf (r:1 w:1), Sealed (r:1), System::BlockHash (r:1), Balances::Holds (r:1 w:1).
 	fn bind_pq_key() -> Weight {
 		Weight::from_parts(1_034_000_000, 9560)
-			.saturating_add(T::DbWeight::get().reads(3_u64))
+			.saturating_add(T::DbWeight::get().reads(4_u64))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
 	}
 
@@ -38,10 +40,11 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 
-	/// Measured 913 µs on the testnet validator. Storage: System::BlockHash (r:1), PqKeyOf (w:1).
+	/// Measured 913 µs on the testnet validator. Storage: System::BlockHash (r:1), PqKeyOf (r:1 w:1),
+	/// Sealed (r:1).
 	fn force_set_pq_key() -> Weight {
 		Weight::from_parts(913_000_000, 2523)
-			.saturating_add(T::DbWeight::get().reads(1_u64))
+			.saturating_add(T::DbWeight::get().reads(3_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
 
@@ -51,14 +54,28 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(2_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
+
+	/// Not measured yet: one Sealed read and write per account, plus a margin. Storage: Sealed
+	/// (r:n w:n).
+	fn seal_accounts(n: u32) -> Weight {
+		Weight::from_parts(10_000_000, 0)
+			.saturating_add(Weight::from_parts(5_000_000, 2500).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(n.into()))
+			.saturating_add(T::DbWeight::get().writes(n.into()))
+	}
+
+	/// As `seal_accounts`. Storage: Sealed (r:n w:n).
+	fn unseal_accounts(n: u32) -> Weight {
+		Self::seal_accounts(n)
+	}
 }
 
 impl WeightInfo for () {
 	/// Measured 1034 µs on the testnet validator (with the bind deposit).
-	/// Storage: PqKeyOf (r:1 w:1), System::BlockHash (r:1), Balances::Holds (r:1 w:1).
+	/// Storage: PqKeyOf (r:1 w:1), Sealed (r:1), System::BlockHash (r:1), Balances::Holds (r:1 w:1).
 	fn bind_pq_key() -> Weight {
 		Weight::from_parts(1_034_000_000, 9560)
-			.saturating_add(RocksDbWeight::get().reads(3_u64))
+			.saturating_add(RocksDbWeight::get().reads(4_u64))
 			.saturating_add(RocksDbWeight::get().writes(2_u64))
 	}
 
@@ -69,10 +86,11 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 
-	/// Measured 913 µs on the testnet validator. Storage: System::BlockHash (r:1), PqKeyOf (w:1).
+	/// Measured 913 µs on the testnet validator. Storage: System::BlockHash (r:1), PqKeyOf (r:1 w:1),
+	/// Sealed (r:1).
 	fn force_set_pq_key() -> Weight {
 		Weight::from_parts(913_000_000, 2523)
-			.saturating_add(RocksDbWeight::get().reads(1_u64))
+			.saturating_add(RocksDbWeight::get().reads(3_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 
@@ -81,5 +99,19 @@ impl WeightInfo for () {
 		Weight::from_parts(26_820_000, 0)
 			.saturating_add(RocksDbWeight::get().reads(2_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+
+	/// Not measured yet: one Sealed read and write per account, plus a margin. Storage: Sealed
+	/// (r:n w:n).
+	fn seal_accounts(n: u32) -> Weight {
+		Weight::from_parts(10_000_000, 0)
+			.saturating_add(Weight::from_parts(5_000_000, 2500).saturating_mul(n.into()))
+			.saturating_add(RocksDbWeight::get().reads(n.into()))
+			.saturating_add(RocksDbWeight::get().writes(n.into()))
+	}
+
+	/// As `seal_accounts`. Storage: Sealed (r:n w:n).
+	fn unseal_accounts(n: u32) -> Weight {
+		Self::seal_accounts(n)
 	}
 }

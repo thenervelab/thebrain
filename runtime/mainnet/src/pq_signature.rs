@@ -84,4 +84,9 @@ impl pallet_proxy::DelegateCheck<crate::AccountId> for PqDelegateRule {
 		!pallet_pq_keys::Pallet::<crate::Runtime>::is_bound(real)
 			|| pallet_pq_keys::Pallet::<crate::Runtime>::is_bound(delegate)
 	}
+
+	/// Pure accounts have no key: seal them (see `pallet_pq_keys::Sealed`).
+	fn on_pure_created(pure: &crate::AccountId) {
+		pallet_pq_keys::Pallet::<crate::Runtime>::seal(pure);
+	}
 }

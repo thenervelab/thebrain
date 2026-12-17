@@ -908,3 +908,189 @@ fn offchain_transactions_expire_before_the_next_report() {
 	assert!(crate::OCW_TX_MORTALITY.is_power_of_two() && crate::OCW_TX_MORTALITY >= 4);
 	assert!(crate::OCW_TX_MORTALITY <= BlockHashCount::get() as u64);
 }
+
+// --- Sealed (keyless) accounts ---
+
+fn remark() -> RuntimeCall {
+	RuntimeCall::System(frame_system::Call::remark { remark: vec![1] })
+}
+
+/// Applies `call` signed classically by `pair` with its next nonce.
+fn apply_by(pair: &sr25519::Pair, call: RuntimeCall) -> sp_runtime::ApplyExtrinsicResult {
+	let who = AccountId::from(pair.public());
+	let xt = signed_xt(&who, call, System::account_nonce(&who), By::Sr(pair));
+	Executive::apply_extrinsic(xt)
+}
+
+fn sealed(who: &AccountId) -> bool {
+	PqKeys::is_sealed(who)
+}
+
+#[test]
+fn root_seals_keyless_accounts_so_nothing_can_sign_or_bind_for_them() {
+	ext().execute_with(|| {
+		let (pair, who) = alice();
+		fund(&who);
+		let list = || frame_support::BoundedVec::try_from(vec![who.clone()]).unwrap();
+
+		assert_noop!(PqKeys::seal_accounts(RuntimeOrigin::signed(who.clone()), list()), sp_runtime::DispatchError::BadOrigin);
+		assert_ok!(PqKeys::seal_accounts(RuntimeOrigin::root(), list()));
+		System::assert_last_event(pallet_pq_keys::Event::AccountSealed { who: who.clone() }.into());
+
+		// No classical signature, no bind (own or root's).
+		assert!(!signs_as(&who, By::Sr(&pair)));
+		let (pk, proof) = proof_for(&who, &PqKey::new(1), ProofOf::Bind);
+		signs(&who);
+		assert_noop!(PqKeys::bind_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof), pallet_pq_keys::Error::<Runtime>::Sealed);
+		let (pk, proof) = proof_for(&who, &PqKey::new(1), ProofOf::ForceSet);
+		assert_noop!(
+			PqKeys::force_set_pq_key(RuntimeOrigin::root(), who.clone(), pk, proof),
+			pallet_pq_keys::Error::<Runtime>::Sealed
+		);
+
+		// Root can undo a mistake.
+		assert_noop!(PqKeys::unseal_accounts(RuntimeOrigin::signed(who.clone()), list()), sp_runtime::DispatchError::BadOrigin);
+		assert_ok!(PqKeys::unseal_accounts(RuntimeOrigin::root(), list()));
+		assert!(signs_as(&who, By::Sr(&pair)));
+	});
+}
+
+#[test]
+fn a_bound_account_that_gets_sealed_cannot_sign_with_pq_either() {
+	ext().execute_with(|| {
+		let (_, who) = alice();
+		let key = PqKey::new(2);
+		bind(&who, &key);
+		assert!(signs_as(&who, By::Pq(&key)));
+		assert!(PqKeys::seal(&who));
+		assert!(!signs_as(&who, By::Pq(&key)));
+	});
+}
+
+#[test]
+fn pure_proxies_are_sealed_when_created_and_still_work_through_the_proxy() {
+	ext().execute_with(|| {
+		let (_, who) = alice();
+		fund(&who);
+		assert_ok!(Proxy::create_pure(RuntimeOrigin::signed(who.clone()), ProxyType::Any, 0, 0));
+		let pure = Proxy::pure_account(&who, &ProxyType::Any, 0, None);
+		assert!(sealed(&pure));
+		assert!(!PqKeys::classical_allowed(&pure));
+
+		fund(&pure);
+		assert_ok!(proxied_transfer(&who, &pure));
+	});
+}
+
+#[test]
+fn multisig_and_derivative_accounts_are_sealed_on_first_use() {
+	ext().execute_with(|| {
+		let (alice_pair, alice) = alice();
+		fund(&alice);
+		let bob = account(2);
+		let multi = |a: &AccountId, b: &AccountId, t: u16| {
+			let mut all = vec![a.clone(), b.clone()];
+			all.sort();
+			Multisig::multi_account_id(&all, t)
+		};
+
+		// A 1-of-2 multisig call, signed directly.
+		let call = RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+			other_signatories: vec![bob.clone()],
+			call: Box::new(remark()),
+		});
+		assert!(!sealed(&multi(&alice, &bob, 1)));
+		assert_ok!(apply_by(&alice_pair, call).unwrap());
+		assert!(sealed(&multi(&alice, &bob, 1)));
+
+		// A derivative account, inside a batch.
+		let call = RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![RuntimeCall::Utility(pallet_utility::Call::as_derivative { index: 3, call: Box::new(remark()) })],
+		});
+		assert_ok!(apply_by(&alice_pair, call).unwrap());
+		assert!(sealed(&Utility::derivative_account_id(alice.clone(), 3)));
+
+		// A 2-of-2 multisig started for `carol` through a proxy: the multisig of `carol`, not
+		// of the proxy, is sealed.
+		let carol = account(3);
+		add_proxy(&carol, &alice);
+		let call = RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+			real: MultiAddress::Id(carol.clone()),
+			force_proxy_type: None,
+			call: Box::new(RuntimeCall::Multisig(pallet_multisig::Call::approve_as_multi {
+				threshold: 2,
+				other_signatories: vec![bob.clone()],
+				maybe_timepoint: None,
+				call_hash: [0; 32],
+				max_weight: Weight::zero(),
+			})),
+		});
+		assert_ok!(apply_by(&alice_pair, call).unwrap());
+		assert!(sealed(&multi(&carol, &bob, 2)));
+		assert!(!sealed(&multi(&alice, &bob, 2)));
+
+		// Signers themselves are never sealed.
+		assert!(!sealed(&alice) && !sealed(&carol));
+	});
+}
+
+#[test]
+fn one_extrinsic_seals_a_bounded_number_of_accounts() {
+	ext().execute_with(|| {
+		let (alice_pair, alice) = alice();
+		fund(&alice);
+		let n = crate::keyless::MAX_SEALS_PER_EXTRINSIC as u16 + 3;
+		let calls = (0..n)
+			.map(|i| RuntimeCall::Utility(pallet_utility::Call::as_derivative { index: i, call: Box::new(remark()) }))
+			.collect();
+		assert_ok!(apply_by(&alice_pair, RuntimeCall::Utility(pallet_utility::Call::batch { calls })).unwrap());
+		let count = (0..n).filter(|i| sealed(&Utility::derivative_account_id(alice.clone(), *i))).count();
+		assert_eq!(count, crate::keyless::MAX_SEALS_PER_EXTRINSIC);
+	});
+}
+
+#[test]
+fn an_evm_address_seals_its_mapped_account_on_its_first_transaction() {
+	use pallet_evm::AddressMapping;
+	ext().execute_with(|| {
+		let pair = sp_core::ecdsa::Pair::from_seed(&[0x42; 32]);
+		pallet_evm_chain_id::ChainId::<Runtime>::put(3799);
+		let chain_id = <Runtime as pallet_evm::Config>::ChainId::get();
+		let (gas_price, _) = <Runtime as pallet_evm::Config>::FeeCalculator::min_gas_price();
+		let message = ethereum::LegacyTransactionMessage {
+			nonce: 0.into(),
+			gas_price: gas_price * 2,
+			gas_limit: 21_000.into(),
+			action: ethereum::TransactionAction::Call(sp_core::H160::repeat_byte(0x35)),
+			value: 0.into(),
+			input: vec![],
+			chain_id: Some(chain_id),
+		};
+		let hash = message.hash().0;
+		let rs = pair.sign_prehashed(&hash).0;
+		let public = sp_io::crypto::secp256k1_ecdsa_recover(&rs, &hash).ok().unwrap();
+		let source = sp_core::H160::from_slice(&sp_io::hashing::keccak_256(&public)[12..]);
+		let mapped = <Runtime as pallet_evm::Config>::AddressMapping::into_account_id(source);
+		let _ = Balances::make_free_balance_be(&mapped, 1_000_000 * UNIT);
+		let signature = ethereum::TransactionSignature::new(
+			rs[64] as u64 + chain_id * 2 + 35,
+			sp_core::H256::from_slice(&rs[..32]),
+			sp_core::H256::from_slice(&rs[32..64]),
+		)
+		.unwrap();
+		let transaction = ethereum::TransactionV2::Legacy(ethereum::LegacyTransaction {
+			nonce: message.nonce,
+			gas_price: message.gas_price,
+			gas_limit: message.gas_limit,
+			action: message.action,
+			value: message.value,
+			input: message.input,
+			signature,
+		});
+		let xt = UncheckedExtrinsic::new_unsigned(RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction }));
+
+		assert!(!sealed(&mapped));
+		assert_ok!(Executive::apply_extrinsic(xt).expect("valid transaction"));
+		assert!(sealed(&mapped));
+	});
+}

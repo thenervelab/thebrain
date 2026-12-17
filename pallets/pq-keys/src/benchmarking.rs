@@ -89,6 +89,31 @@ mod benchmarks {
 	}
 
 	#[benchmark]
+	fn seal_accounts(n: Linear<1, MAX_SEAL_BATCH>) {
+		let accounts: sp_std::vec::Vec<T::AccountId> = (0..n).map(|i| account("keyless", i, 0)).collect();
+		let bounded: frame_support::BoundedVec<_, _> = accounts.clone().try_into().unwrap();
+
+		#[extrinsic_call]
+		_(RawOrigin::Root, bounded);
+
+		assert!(accounts.iter().all(PqKeys::<T>::is_sealed));
+	}
+
+	#[benchmark]
+	fn unseal_accounts(n: Linear<1, MAX_SEAL_BATCH>) {
+		let accounts: sp_std::vec::Vec<T::AccountId> = (0..n).map(|i| account("keyless", i, 0)).collect();
+		for who in &accounts {
+			PqKeys::<T>::seal(who);
+		}
+		let bounded: frame_support::BoundedVec<_, _> = accounts.clone().try_into().unwrap();
+
+		#[extrinsic_call]
+		_(RawOrigin::Root, bounded);
+
+		assert!(!accounts.iter().any(PqKeys::<T>::is_sealed));
+	}
+
+	#[benchmark]
 	fn set_classical_frozen() {
 		// The freeze needs the Root key bound (its two reads are the costly path).
 		if let Some(root_key) = T::RootKey::get() {

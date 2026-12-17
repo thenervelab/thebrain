@@ -75,6 +75,9 @@ impl UncheckedExtrinsic {
 			let Some(public) = pallet_pq_keys::PqKeyOf::<Runtime>::get(&who) else {
 				return Err(InvalidTransaction::BadProof.into());
 			};
+			if pallet_pq_keys::Pallet::<Runtime>::is_sealed(&who) {
+				return Err(InvalidTransaction::BadProof.into());
+			}
 			let additional = extra.additional_signed()?;
 			let len = function.encoded_size() + extra.encoded_size() + additional.encoded_size();
 			let class = function.get_dispatch_info().class;

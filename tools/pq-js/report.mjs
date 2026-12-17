@@ -10,8 +10,8 @@
 //   lists (marketplace, arion, compute-scoring, alpha-bridge, hippocampus, registration,
 //   metagraph);
 // - bound accounts hold at least --min-value % of the value that can be bound (default 99):
-//   all account balances except pallet accounts (`modl…`, keyless) and the addresses listed in
-//   --exclude (one per line: multisigs, pure proxies, EVM-mapped accounts, which can't bind);
+//   all account balances except pallet accounts (`modl…`, keyless), sealed accounts and the
+//   addresses listed in --exclude (one per line: keyless accounts not sealed yet);
 // - at least --min-active % of active accounts (nonce > 0, balance >= 1 UNIT) are bound
 //   (default 95).
 // Works on a runtime without the PQ keys pallet (today's mainnet): everything shows unbound,
@@ -64,6 +64,8 @@ const hasPq = !!api.query.pqKeys;
 
 // Bound accounts.
 const bound = new Set(hasPq ? (await keys(api.query.pqKeys.pqKeyOf)).map((k) => k.args[0].toString()) : []);
+// Sealed accounts (pure proxies, multisigs, EVM-mapped...) have no key and can never bind.
+const sealed = new Set(api.query.pqKeys?.sealed ? (await keys(api.query.pqKeys.sealed)).map((k) => k.args[0].toString()) : []);
 const frozen = hasPq ? (await api.query.pqKeys.classicalFrozen()).isTrue : false;
 
 // Accounts that must be bound before the freeze, by role.
@@ -144,10 +146,11 @@ if (api.query.registration?.coldkeyNodeRegistrationV2) {
 const mustBind = [...roles].map(([address, r]) => ({ address, roles: [...r], bound: bound.has(address) }));
 const unboundRequired = mustBind.filter((a) => !a.bound);
 
-// Users and value. Pallet accounts (`modl…`) and --exclude'd ones can never bind, so they
+// Users and value. Pallet accounts (`modl…`), sealed and --exclude'd ones can never bind, so they
 // count apart instead of keeping the value gate red forever.
 const excluded = new Set(excludeFile ? readFileSync(excludeFile, 'utf8').split(/\s+/).filter(Boolean) : []);
-const isKeyless = (address) => u8aToString(decodeAddress(address).subarray(0, 4)) === 'modl' || excluded.has(address);
+const isKeyless = (address) =>
+  u8aToString(decodeAddress(address).subarray(0, 4)) === 'modl' || sealed.has(address) || excluded.has(address);
 const issuance = (await api.query.balances.totalIssuance()).toBigInt();
 let accounts = 0, active = 0, activeBound = 0, boundValue = 0n, activeValue = 0n, bindableValue = 0n, keylessValue = 0n;
 const unboundByValue = [];
@@ -238,7 +241,7 @@ if (asJson) {
     for (const a of unboundAnyByValue.slice(0, 10)) console.log(`  ${a.address}  ${units(a.value)} UNIT  nonce ${a.nonce}`);
   }
   if (missingLists.length) console.log(`\nCOULD NOT READ: ${missingLists.join(', ')}`);
-  console.log('\nEVM-mapped accounts cannot bind, and the freeze stops Ethereum transactions: their funds are stuck until an EVM migration path exists. List them with --exclude.');
+  console.log('\nEVM-mapped accounts cannot bind, and the freeze stops Ethereum transactions: their funds are stuck until an EVM migration path exists. Sealed ones are counted apart; list others with --exclude.');
   console.log(`\n${report.ready ? 'READY for the classical freeze' : 'NOT READY for the classical freeze:'}`);
   for (const r of reasons) console.log(`  - ${r}`);
 }
