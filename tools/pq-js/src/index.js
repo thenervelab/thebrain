@@ -26,7 +26,9 @@ import {
 export const KEYGEN_CONTEXT = stringToU8a('hippius/pq/keygen/v2');
 export const PQ_ROOT_SALT = stringToU8a('hippius-pq-root-v2');
 export const TX_CONTEXT = stringToU8a('hippius/pq/tx/v1');
-export const BIND_CONTEXT = stringToU8a('hippius/pq/bind/v1');
+export const BIND_CONTEXT = stringToU8a('hippius/pq/bind/v2');
+export const ROTATE_CONTEXT = stringToU8a('hippius/pq/rotate/v1');
+export const FORCE_SET_CONTEXT = stringToU8a('hippius/pq/force-set/v1');
 export const ML_DSA_65_SIGNATURE_INDEX = 3;
 export const DEV_PHRASE = 'bottom drive obey lake curtain smoke basket hold race lonely fit walk';
 
@@ -94,9 +96,18 @@ export function pqKeyFromSeed(seed) {
   return ml_dsa65.keygen(bytes);
 }
 
-/** The message a bind (or rotate) proof signs: SCALE `(genesis_hash, account)`. */
+/** The message a bind proof signs: SCALE `(genesis_hash, account)`. */
 export function bindMessage(genesisHash, address) {
   return u8aConcat(genesisHash.toU8a ? genesisHash.toU8a() : hexToU8a(genesisHash), decodeAddress(address));
+}
+
+/**
+ * The message a rotate or force-set proof signs: SCALE `(genesis_hash, account,
+ * blake2-256(current key))`, zeros when no key is bound. A proof only works against that key.
+ */
+export function replaceMessage(genesisHash, address, currentKey) {
+  const current = currentKey ? blake2AsU8a(currentKey, 256) : new Uint8Array(32);
+  return u8aConcat(bindMessage(genesisHash, address), current);
 }
 
 /** Proof that the holder of `pqKey` wants it bound to `address` on this chain. */
@@ -109,9 +120,20 @@ export function bindPqKeyTx(api, pair, pqKey) {
   return api.tx.pqKeys.bindPqKey(u8aToHex(pqKey.publicKey), u8aToHex(bindProof(api, pair.address, pqKey)));
 }
 
-/** `pqKeys.rotatePqKey` to `newKey`; sign and send it with the current key's PqSigner. */
-export function rotatePqKeyTx(api, address, newKey) {
-  return api.tx.pqKeys.rotatePqKey(u8aToHex(newKey.publicKey), u8aToHex(bindProof(api, address, newKey)));
+/** `pqKeys.rotatePqKey` to `newKey`, proved against the key bound now; sign and send it with the current key's PqSigner. */
+export async function rotatePqKeyTx(api, address, newKey) {
+  const current = await boundPqKey(api, address);
+  const proof = ml_dsa65.sign(replaceMessage(api.genesisHash, address, current), newKey.secretKey, { context: ROTATE_CONTEXT });
+  return api.tx.pqKeys.rotatePqKey(u8aToHex(newKey.publicKey), u8aToHex(proof));
+}
+
+/**
+ * The proof root needs for `pqKeys.forceSetPqKey(address, newKey)` (recovery), made by the
+ * holder of `newKey` against the key bound now. Hand root the public key and this proof.
+ */
+export async function forceSetProof(api, address, newKey) {
+  const current = await boundPqKey(api, address);
+  return ml_dsa65.sign(replaceMessage(api.genesisHash, address, current), newKey.secretKey, { context: FORCE_SET_CONTEXT });
 }
 
 /**

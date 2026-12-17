@@ -5,6 +5,7 @@ use crate::*;
 use fips204::ml_dsa_65;
 use fips204::traits::{KeyGen, SerDes, Signer};
 use frame_support::{assert_noop, assert_ok, traits::Currency};
+use pallet_pq_keys::ProofOf;
 use parity_scale_codec::Encode;
 use sp_core::{sr25519, Pair};
 use sp_runtime::{
@@ -344,13 +345,55 @@ fn delegate_rule_only_applies_to_bound_accounts() {
 	});
 }
 
-fn proof_for(who: &AccountId, key: &PqKey) -> (pallet_pq_keys::PqPublicKey, pallet_pq_keys::PqSignature) {
-	let proof = key.sign(&PqKeys::bind_message(who), pallet_pq_keys::BIND_CONTEXT);
+/// `key` and its proof of possession for `op` on `who` (against the key bound now).
+fn proof_for(who: &AccountId, key: &PqKey, op: ProofOf) -> (pallet_pq_keys::PqPublicKey, pallet_pq_keys::PqSignature) {
+	let (msg, ctx) = PqKeys::proof_message(who, op);
+	let proof = key.sign(&msg, ctx);
 	(key.1.clone().try_into().unwrap(), proof.try_into().unwrap())
 }
 
 fn signs_as(who: &AccountId, by: By) -> bool {
 	signer_of(signed_xt(who, transfer(), 0, by)).as_ref() == Some(who)
+}
+
+#[test]
+fn a_proof_works_only_for_its_operation_and_the_key_it_was_made_against() {
+	ext().execute_with(|| {
+		let (_, who) = alice();
+		let (k1, k2, k3) = (PqKey::new(1), PqKey::new(2), PqKey::new(3));
+		bind(&who, &k1);
+
+		// A bind proof (or a force-set one) is not a rotate proof.
+		for op in [ProofOf::Bind, ProofOf::ForceSet] {
+			let (pk, proof) = proof_for(&who, &k2, op);
+			signs(&who);
+			assert_noop!(
+				PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof),
+				pallet_pq_keys::Error::<Runtime>::InvalidProof
+			);
+		}
+
+		// A rotate proof to k2, made while k1 is bound...
+		let (pk2, to_k2) = proof_for(&who, &k2, ProofOf::Rotate);
+		signs(&who);
+		assert_ok!(PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk2.clone(), to_k2.clone()));
+		// ...then to k3...
+		let (pk3, to_k3) = proof_for(&who, &k3, ProofOf::Rotate);
+		signs(&who);
+		assert_ok!(PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk3, to_k3));
+		// ...can't be replayed to go back to k2.
+		signs(&who);
+		assert_noop!(
+			PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk2.clone(), to_k2),
+			pallet_pq_keys::Error::<Runtime>::InvalidProof
+		);
+		// Nor can root use a rotate proof.
+		let (_, rotate_proof) = proof_for(&who, &k2, ProofOf::Rotate);
+		assert_noop!(
+			PqKeys::force_set_pq_key(RuntimeOrigin::root(), who.clone(), pk2, rotate_proof),
+			pallet_pq_keys::Error::<Runtime>::InvalidProof
+		);
+	});
 }
 
 #[test]
@@ -360,7 +403,7 @@ fn owner_can_rotate_their_pq_key() {
 		let (old, new) = (PqKey::new(1), PqKey::new(2));
 
 		// Only bound accounts can rotate.
-		let (pk, proof) = proof_for(&who, &new);
+		let (pk, proof) = proof_for(&who, &new, ProofOf::Rotate);
 		signs(&who);
 		assert_eq!(
 			PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk.clone(), proof.clone()),
@@ -368,9 +411,11 @@ fn owner_can_rotate_their_pq_key() {
 		);
 		bind(&who, &old);
 		signs(&who);
+		// Made against the key bound now.
+		let (pk, proof) = proof_for(&who, &new, ProofOf::Rotate);
 
 		// The new key must come with its own proof of possession.
-		let (_, old_proof) = proof_for(&who, &old);
+		let (_, old_proof) = proof_for(&who, &old, ProofOf::Rotate);
 		assert_eq!(
 			PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk.clone(), old_proof),
 			Err(pallet_pq_keys::Error::<Runtime>::InvalidProof.into())
@@ -388,13 +433,13 @@ fn root_can_recover_an_account_with_a_lost_pq_key() {
 		let (_, who) = alice();
 		let (lost, replacement) = (PqKey::new(1), PqKey::new(2));
 		bind(&who, &lost);
-		let (pk, proof) = proof_for(&who, &replacement);
+		let (pk, proof) = proof_for(&who, &replacement, ProofOf::ForceSet);
 
 		// Root only.
 		assert!(PqKeys::force_set_pq_key(RuntimeOrigin::signed(who.clone()), who.clone(), pk.clone(), proof.clone())
 			.is_err());
 		// The replacement key's holder must sign the proof, even for root.
-		let (_, bad) = proof_for(&account(9), &replacement);
+		let (_, bad) = proof_for(&account(9), &replacement, ProofOf::ForceSet);
 		assert_eq!(
 			PqKeys::force_set_pq_key(RuntimeOrigin::root(), who.clone(), pk.clone(), bad),
 			Err(pallet_pq_keys::Error::<Runtime>::InvalidProof.into())
@@ -421,7 +466,7 @@ fn classical_freeze_rejects_classical_signatures_for_everyone_and_is_reversible(
 
 		// Frozen-out accounts come back through root recovery.
 		let rescue = PqKey::new(3);
-		let (pk, proof) = proof_for(&unbound, &rescue);
+		let (pk, proof) = proof_for(&unbound, &rescue, ProofOf::ForceSet);
 		assert_ok!(PqKeys::force_set_pq_key(RuntimeOrigin::root(), unbound.clone(), pk, proof));
 		assert!(signs_as(&unbound, By::Pq(&rescue)));
 
@@ -456,7 +501,7 @@ fn a_delegate_cannot_rotate_the_accounts_pq_key() {
 		bind(&real, &PqKey::new(1));
 		// A delegate with its own PQ key passes the delegate rule...
 		bind(&delegate, &PqKey::new(2));
-		let (pk, proof) = proof_for(&real, &thief_key);
+		let (pk, proof) = proof_for(&real, &thief_key, ProofOf::Rotate);
 		let rotate = RuntimeCall::PqKeys(pallet_pq_keys::Call::rotate_pq_key { public: pk, proof });
 
 		// ...but the rotate isn't `real`'s own extrinsic, so it is refused (Any proxy).
@@ -591,7 +636,7 @@ fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 		// Without the deposit's worth of free balance, binding fails and nothing is stored.
 		let poor = account(20);
 		let _ = Balances::make_free_balance_be(&poor, PqBindDeposit::get() / 2);
-		let (pk, proof) = proof_for(&poor, &PqKey::new(1));
+		let (pk, proof) = proof_for(&poor, &PqKey::new(1), ProofOf::Bind);
 		signs(&poor);
 		assert!(PqKeys::bind_pq_key(RuntimeOrigin::signed(poor.clone()), pk, proof).is_err());
 		assert!(!PqKeys::is_bound(&poor));
@@ -601,7 +646,7 @@ fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 		let who = account(21);
 		fund(&who);
 		let free = Balances::free_balance(&who);
-		let (pk, proof) = proof_for(&who, &PqKey::new(1));
+		let (pk, proof) = proof_for(&who, &PqKey::new(1), ProofOf::Bind);
 		signs(&who);
 		assert_ok!(PqKeys::bind_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof));
 		assert_eq!(held(&who), PqBindDeposit::get());
@@ -611,14 +656,14 @@ fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 		);
 
 		// Rotation keeps the one deposit.
-		let (pk, proof) = proof_for(&who, &PqKey::new(2));
+		let (pk, proof) = proof_for(&who, &PqKey::new(2), ProofOf::Rotate);
 		signs(&who);
 		assert_ok!(PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof));
 		assert_eq!(held(&who), PqBindDeposit::get());
 
 		// Root recovery takes no deposit, even from an unfunded, unbound account.
 		let lost = account(22);
-		let (pk, proof) = proof_for(&lost, &PqKey::new(3));
+		let (pk, proof) = proof_for(&lost, &PqKey::new(3), ProofOf::ForceSet);
 		assert_ok!(PqKeys::force_set_pq_key(RuntimeOrigin::root(), lost.clone(), pk, proof));
 		assert!(PqKeys::is_bound(&lost));
 		assert_eq!(held(&lost), 0);

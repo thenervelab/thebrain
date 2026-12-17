@@ -18,8 +18,29 @@ use fips204::traits::{SerDes, Verifier};
 
 /// ML-DSA context string for transaction signatures (FIPS 204 "pure" mode, no pre-hash).
 pub const TX_CONTEXT: &[u8] = b"hippius/pq/tx/v1";
-/// ML-DSA context string for the proof of possession submitted with `bind_pq_key`.
-pub const BIND_CONTEXT: &[u8] = b"hippius/pq/bind/v1";
+/// ML-DSA context strings for the proofs of possession: one per operation, so a proof made for
+/// one can't be used for another.
+pub const BIND_CONTEXT: &[u8] = b"hippius/pq/bind/v2";
+pub const ROTATE_CONTEXT: &[u8] = b"hippius/pq/rotate/v1";
+pub const FORCE_SET_CONTEXT: &[u8] = b"hippius/pq/force-set/v1";
+
+/// What a proof of possession is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProofOf {
+	Bind,
+	Rotate,
+	ForceSet,
+}
+
+impl ProofOf {
+	pub fn context(self) -> &'static [u8] {
+		match self {
+			ProofOf::Bind => BIND_CONTEXT,
+			ProofOf::Rotate => ROTATE_CONTEXT,
+			ProofOf::ForceSet => FORCE_SET_CONTEXT,
+		}
+	}
+}
 
 pub type PqPublicKey = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ PK_LEN as u32 }>>;
 pub type PqSignature = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ SIG_LEN as u32 }>>;
@@ -155,7 +176,7 @@ pub mod pallet {
 	#[pallet::call]
 	impl<T: Config> Pallet<T> {
 		/// Binds `public` to the caller. Signed by the caller's current (classical) key, and
-		/// `proof` is an ML-DSA-65 signature over [`Pallet::bind_message`], proving the caller
+		/// `proof` is an ML-DSA-65 signature over [`Pallet::bind_message`] ([`BIND_CONTEXT`]), proving the caller
 		/// holds the matching secret key.
 		#[pallet::call_index(0)]
 		#[pallet::weight(<T as Config>::WeightInfo::bind_pq_key())]
@@ -163,7 +184,7 @@ pub mod pallet {
 			let who = ensure_signed(origin)?;
 			ensure!(ExtrinsicSigner::<T>::get().as_ref() == Some(&who), Error::<T>::NotDirectSigner);
 			ensure!(!PqKeyOf::<T>::contains_key(&who), Error::<T>::AlreadyBound);
-			Self::ensure_proof(&who, &public, &proof)?;
+			Self::ensure_proof(&who, &public, &proof, ProofOf::Bind)?;
 			let deposit = T::BindDeposit::get();
 			T::Currency::hold(&HoldReason::BindDeposit.into(), &who, deposit)?;
 			PqKeyOf::<T>::insert(&who, public);
@@ -182,7 +203,7 @@ pub mod pallet {
 			let who = ensure_signed(origin)?;
 			ensure!(ExtrinsicSigner::<T>::get().as_ref() == Some(&who), Error::<T>::NotDirectSigner);
 			ensure!(PqKeyOf::<T>::contains_key(&who), Error::<T>::NotBound);
-			Self::ensure_proof(&who, &public, &proof)?;
+			Self::ensure_proof(&who, &public, &proof, ProofOf::Rotate)?;
 			PqKeyOf::<T>::insert(&who, public);
 			Self::deposit_event(Event::PqKeyRotated { who });
 			Ok(())
@@ -201,7 +222,7 @@ pub mod pallet {
 			proof: PqSignature,
 		) -> DispatchResult {
 			ensure_root(origin)?;
-			Self::ensure_proof(&who, &public, &proof)?;
+			Self::ensure_proof(&who, &public, &proof, ProofOf::ForceSet)?;
 			PqKeyOf::<T>::insert(&who, public);
 			Self::deposit_event(Event::PqKeyForceSet { who });
 			Ok(())
@@ -224,9 +245,26 @@ pub mod pallet {
 	}
 
 	impl<T: Config> Pallet<T> {
-		/// What the proof of possession signs: genesis hash (no cross-chain replay) and account.
+		/// What a bind proof signs: genesis hash (no cross-chain replay) and account.
 		pub fn bind_message(who: &T::AccountId) -> sp_std::vec::Vec<u8> {
 			(frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero()), who).encode()
+		}
+
+		/// What a rotate or force-set proof signs: genesis hash, account, and blake2-256 of the
+		/// key bound now (zeros if none). A proof only works against the key it was made for, so
+		/// it can't be replayed once that key has changed.
+		pub fn replace_message(who: &T::AccountId) -> sp_std::vec::Vec<u8> {
+			let current = PqKeyOf::<T>::get(who).map_or([0u8; 32], |k| sp_io::hashing::blake2_256(&k));
+			(frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero()), who, current).encode()
+		}
+
+		/// The message and context a proof for `op` signs.
+		pub fn proof_message(who: &T::AccountId, op: ProofOf) -> (sp_std::vec::Vec<u8>, &'static [u8]) {
+			let msg = match op {
+				ProofOf::Bind => Self::bind_message(who),
+				ProofOf::Rotate | ProofOf::ForceSet => Self::replace_message(who),
+			};
+			(msg, op.context())
 		}
 
 		pub fn is_bound(who: &T::AccountId) -> bool {
@@ -238,11 +276,9 @@ pub mod pallet {
 			!ClassicalFrozen::<T>::get() && !Self::is_bound(who)
 		}
 
-		fn ensure_proof(who: &T::AccountId, public: &PqPublicKey, proof: &PqSignature) -> DispatchResult {
-			ensure!(
-				verify_ml_dsa_65(public, proof, &Self::bind_message(who), BIND_CONTEXT),
-				Error::<T>::InvalidProof
-			);
+		fn ensure_proof(who: &T::AccountId, public: &PqPublicKey, proof: &PqSignature, op: ProofOf) -> DispatchResult {
+			let (msg, ctx) = Self::proof_message(who, op);
+			ensure!(verify_ml_dsa_65(public, proof, &msg, ctx), Error::<T>::InvalidProof);
 			Ok(())
 		}
 

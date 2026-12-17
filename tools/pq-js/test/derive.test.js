@@ -58,3 +58,16 @@ test('the PQ seed comes from the mnemonic entropy, not any account key', () => {
   assert.throws(() => derivePqKey('//Alice'), /key type/);
   assert.throws(() => derivePqKey('//Alice', { type: 'ethereum' }), /randomPqKey/);
 });
+
+test('rotate and force-set proofs sign genesis ‖ account ‖ blake2(current key)', async () => {
+  const { replaceMessage, bindMessage } = await import('../src/index.js');
+  const { blake2AsU8a } = await import('@polkadot/util-crypto');
+  const genesis = `0x${'ab'.repeat(32)}`;
+  const address = '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY';
+  const current = new Uint8Array(1952).fill(7);
+  const msg = replaceMessage(genesis, address, current);
+  assert.equal(msg.length, 96);
+  assert.deepEqual(msg.slice(0, 64), bindMessage(genesis, address));
+  assert.deepEqual(msg.slice(64), blake2AsU8a(current, 256));
+  assert.deepEqual(replaceMessage(genesis, address, null).slice(64), new Uint8Array(32));
+});

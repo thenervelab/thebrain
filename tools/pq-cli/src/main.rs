@@ -342,7 +342,10 @@ async fn main() {
 		Cmd::Rotate { account: a, pq_seed, new_pq_seed } => {
 			let who = account(&a);
 			let (key, new) = (PqKey::from_seed(&pq_seed), PqKey::from_seed(&new_pq_seed));
-			let proof = new.sign(&(node.genesis, &who).encode(), pallet_pq_keys::BIND_CONTEXT);
+			// Over (genesis hash, account, blake2-256 of the current key), as
+			// `PqKeys::replace_message`.
+			let current = sp_core::hashing::blake2_256(&key.1);
+			let proof = new.sign(&(node.genesis, &who, current).encode(), pallet_pq_keys::ROTATE_CONTEXT);
 			let call = RuntimeCall::PqKeys(pallet_pq_keys::Call::rotate_pq_key {
 				public: new.1.clone().try_into().unwrap(),
 				proof: proof.try_into().unwrap(),

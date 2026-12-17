@@ -73,14 +73,20 @@ The chain also rejects:
 ```
 call   = PqKeys.bind_pq_key(public: BoundedVec<u8,1952>, proof: BoundedVec<u8,3309>)
          pallet pqKeys, call index 0
-proof  = ML-DSA-65.Sign(sk, genesis_hash(32) ‖ account_id(32), ctx = "hippius/pq/bind/v1")
+proof  = ML-DSA-65.Sign(sk, genesis_hash(32) ‖ account_id(32), ctx = "hippius/pq/bind/v2")
 ```
 
 - The proof shows the account holds the PQ secret key, and ties it to this chain and this account.
 - Binding holds a deposit (`api.consts.pqKeys.bindDeposit`, 1 UNIT), so the account needs that much free balance.
 - There is no unbind. Before binding, tell the user that this wallet (or another that supports this spec) will be the only way to sign for the account from then on.
 
-To rotate, use `PqKeys.rotate_pq_key(public, proof)` (call index 1). It's signed with the **current** PQ key, and the proof is made with the **new** key over the same message.
+To rotate, use `PqKeys.rotate_pq_key(public, proof)` (call index 1). It's signed with the **current** PQ key, and the proof is made with the **new** key over a different message and context:
+
+```
+proof  = ML-DSA-65.Sign(new_sk, genesis_hash(32) ‖ account_id(32) ‖ blake2b-256(current_pk), ctx = "hippius/pq/rotate/v1")
+```
+
+`current_pk` is the 1,952-byte key bound now (raw, as `PqKeyOf` returns it). A rotate proof therefore only works for this rotation: not for a bind, and not again after the key has changed. Root recovery (`force_set_pq_key`) takes the same message with `ctx = "hippius/pq/force-set/v1"` (32 zero bytes instead of the hash when nothing is bound).
 
 ## 5. What we suggest for the user experience
 
