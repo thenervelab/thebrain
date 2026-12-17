@@ -2233,6 +2233,8 @@ pub mod pallet {
 			(b"ARION_NODE_REG_V1", family, child, node_id, nonce).encode()
 		}
 
+		/// Post-quantum (#99): stays Ed25519 because `node_id` is the node's network identity
+		/// key. The owner's extrinsic signature (ML-DSA-65 once bound) authorises the call.
 		fn verify_node_sig(node_id: [u8; 32], message: &[u8], sig: [u8; 64]) -> bool {
 			let pk = ed25519::Public::from_raw(node_id);
 			let sig = ed25519::Signature::from_raw(sig);
@@ -3287,6 +3289,10 @@ pub mod pallet {
 				T::MaxAttestations,
 			>,
 		) -> DispatchResultWithPostInfo {
+			// Post-quantum (#99): warden signatures stay Ed25519. The trust boundary is this
+			// origin, a fixed authority account whose own key is ML-DSA-65 once bound
+			// (pallet-pq-keys); the per-attestation signatures are an audit trail. Moving each
+			// of up to `MaxAttestations` to ML-DSA-65 would not fit in a block.
 			T::AttestationAuthorityOrigin::ensure_origin(origin)?;
 
 			let cur = CurrentAttestationBucket::<T>::get();

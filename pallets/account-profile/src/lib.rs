@@ -447,7 +447,9 @@ pub mod pallet {
 					|| Self::hex_to_bytes(&node_id).map_or(false, |b| b == node_id_bytes),
 				Error::<T>::NodeIdMismatch
 			);
-			// Verify the signature (lengths checked up front)
+			// Post-quantum (#99): this Ed25519 check proves the node's network identity key
+			// agrees. Control of the account comes from the extrinsic signature (ML-DSA-65
+			// once bound), so it stays Ed25519. (Signature and key lengths are checked up front.)
 			Self::verify_ed25519(&challenge_bytes, &signature, &public_key)?;
 
 			// Mark challenge used (replay protection)

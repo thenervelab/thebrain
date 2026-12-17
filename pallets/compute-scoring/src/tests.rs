@@ -3406,6 +3406,12 @@ mod review_b2 {
                 node_id,
                 [0xAB; 32],
             ));
+            // The ML-DSA-65 key too (#100): the old operator's audit VM
+            // must not keep signing aggregates for the node.
+            crate::pallet::AuditVmPqPubkeyByNode::<TestRuntime>::insert(
+                node_id,
+                pallet_pq_keys::PqPublicKey::try_from(vec![0xAB; 1952]).unwrap(),
+            );
             crate::pallet::LastAggregateHashByNode::<TestRuntime>::insert(node_id, [0xCD; 32]);
             // A non-terminal status row also follows the registration.
             MinerStatuses::<TestRuntime>::insert(
@@ -3420,6 +3426,10 @@ mod review_b2 {
             dereg_and_unbond(FAM, CHILD);
 
             assert_eq!(AuditVmPubkeyByNode::<TestRuntime>::get(node_id), None);
+            assert_eq!(
+                crate::pallet::AuditVmPqPubkeyByNode::<TestRuntime>::get(node_id),
+                None
+            );
             assert_eq!(
                 crate::pallet::LastAggregateHashByNode::<TestRuntime>::get(node_id),
                 None
@@ -4728,6 +4738,312 @@ mod vali_submitter {
                 sp_runtime::DispatchError::BadOrigin
             );
             assert_eq!(CurrentEpoch::<TestRuntime>::get(), 0);
+        });
+    }
+}
+
+// ================================================================
+// #99 post-quantum (ML-DSA-65) audit-VM and KBS keys
+// ================================================================
+
+mod pq {
+    use super::*;
+    use crate::pallet::{AuditVmPqPubkeyByNode, KbsPqAttestationPubkeys};
+    use crate::{pq_kbs_key_id, PQ_AUDIT_AGGREGATE_CONTEXT, PQ_LIVE_ATTESTATION_CONTEXT};
+    use fips204::ml_dsa_65;
+    use fips204::traits::{KeyGen, SerDes, Signer};
+
+    struct PqKey(ml_dsa_65::PrivateKey, Vec<u8>);
+
+    impl PqKey {
+        fn new(seed: u8) -> Self {
+            let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[seed; 32]);
+            PqKey(sk, pk.into_bytes().to_vec())
+        }
+        fn public(&self) -> pallet_pq_keys::PqPublicKey {
+            BoundedVec::try_from(self.1.clone()).unwrap()
+        }
+        fn id(&self) -> [u8; 32] {
+            pq_kbs_key_id(&self.1)
+        }
+        fn sign(&self, msg: &[u8], ctx: &[u8]) -> pallet_pq_keys::PqSignature {
+            BoundedVec::try_from(self.0.try_sign_with_seed(&[7; 32], msg, ctx).unwrap().to_vec())
+                .unwrap()
+        }
+    }
+
+    fn agg_view() -> AggregateView<
+        <TestRuntime as crate::pallet::Config>::MaxValidatorIdLen,
+        <TestRuntime as crate::pallet::Config>::MaxFamilyIdLen,
+        <TestRuntime as crate::pallet::Config>::MaxAuditVmKeyIdLen,
+    > {
+        make_view(BoundedVec::try_from(b"key-0".to_vec()).unwrap(), [0u8; 32])
+    }
+
+    #[test]
+    fn audit_stats_pq_happy_path() {
+        new_test_ext().execute_with(|| {
+            let key = PqKey::new(1);
+            assert_ok!(ComputeScoring::set_audit_vm_pq_pubkey(
+                RuntimeOrigin::root(),
+                NODE_ID,
+                key.public()
+            ));
+            let view = agg_view();
+            let body = canonical_aggregate_body(&view);
+            let sig = key.sign(&body, PQ_AUDIT_AGGREGATE_CONTEXT);
+            assert_ok!(ComputeScoring::submit_audit_stats_pq(
+                RuntimeOrigin::root(),
+                view,
+                BoundedVec::try_from(body.clone()).unwrap(),
+                sig,
+            ));
+            assert_eq!(
+                LastAggregateHashByNode::<TestRuntime>::get(NODE_ID),
+                Some(sp_io::hashing::sha2_256(&body))
+            );
+        });
+    }
+
+    #[test]
+    fn audit_stats_pq_rejects_bad_signatures() {
+        new_test_ext().execute_with(|| {
+            let key = PqKey::new(1);
+            assert_ok!(ComputeScoring::set_audit_vm_pq_pubkey(
+                RuntimeOrigin::root(),
+                NODE_ID,
+                key.public()
+            ));
+            let view = agg_view();
+            let body = canonical_aggregate_body(&view);
+            let bounded = || BoundedVec::try_from(body.clone()).unwrap();
+            // Wrong context (a live-attestation signature cannot pass as an aggregate one).
+            assert_noop!(
+                ComputeScoring::submit_audit_stats_pq(
+                    RuntimeOrigin::root(),
+                    view.clone(),
+                    bounded(),
+                    key.sign(&body, PQ_LIVE_ATTESTATION_CONTEXT),
+                ),
+                Error::<TestRuntime>::InvalidAggregateSignature
+            );
+            // Wrong key.
+            assert_noop!(
+                ComputeScoring::submit_audit_stats_pq(
+                    RuntimeOrigin::root(),
+                    view.clone(),
+                    bounded(),
+                    PqKey::new(2).sign(&body, PQ_AUDIT_AGGREGATE_CONTEXT),
+                ),
+                Error::<TestRuntime>::InvalidAggregateSignature
+            );
+            // Truncated signature.
+            let mut short = key.sign(&body, PQ_AUDIT_AGGREGATE_CONTEXT).into_inner();
+            short.pop();
+            assert_noop!(
+                ComputeScoring::submit_audit_stats_pq(
+                    RuntimeOrigin::root(),
+                    view,
+                    bounded(),
+                    BoundedVec::try_from(short).unwrap(),
+                ),
+                Error::<TestRuntime>::InvalidAggregateSignature
+            );
+        });
+    }
+
+    #[test]
+    fn audit_vm_key_is_one_scheme_at_a_time() {
+        new_test_ext().execute_with(|| {
+            let ed = ed25519::Pair::from_seed(&[42u8; 32]);
+            let key = PqKey::new(1);
+            let view = agg_view();
+            let body = canonical_aggregate_body(&view);
+
+            // No ML-DSA key yet: the PQ call is refused.
+            assert_ok!(ComputeScoring::set_audit_vm_pubkey(
+                RuntimeOrigin::root(),
+                NODE_ID,
+                ed.public().0
+            ));
+            assert_noop!(
+                ComputeScoring::submit_audit_stats_pq(
+                    RuntimeOrigin::root(),
+                    view.clone(),
+                    BoundedVec::try_from(body.clone()).unwrap(),
+                    key.sign(&body, PQ_AUDIT_AGGREGATE_CONTEXT),
+                ),
+                Error::<TestRuntime>::AuditVmPqPubkeyNotRegistered
+            );
+
+            // Moving the node to ML-DSA drops the Ed25519 key, so the old path is closed.
+            assert_ok!(ComputeScoring::set_audit_vm_pq_pubkey(
+                RuntimeOrigin::root(),
+                NODE_ID,
+                key.public()
+            ));
+            assert!(AuditVmPubkeyByNode::<TestRuntime>::get(NODE_ID).is_none());
+            assert_noop!(
+                ComputeScoring::submit_audit_stats(
+                    RuntimeOrigin::root(),
+                    view.clone(),
+                    make_signed(&ed, body.clone()),
+                ),
+                Error::<TestRuntime>::AuditVmRequiresPqSignature
+            );
+
+            // Setting an Ed25519 key again (rollback) drops the ML-DSA key.
+            assert_ok!(ComputeScoring::set_audit_vm_pubkey(
+                RuntimeOrigin::root(),
+                NODE_ID,
+                ed.public().0
+            ));
+            assert!(AuditVmPqPubkeyByNode::<TestRuntime>::get(NODE_ID).is_none());
+            assert_ok!(ComputeScoring::submit_audit_stats(
+                RuntimeOrigin::root(),
+                view,
+                make_signed(&ed, body),
+            ));
+        });
+    }
+
+    #[test]
+    fn pq_key_setters_are_admin_only_and_check_length() {
+        new_test_ext().execute_with(|| {
+            let key = PqKey::new(1);
+            assert_noop!(
+                ComputeScoring::set_audit_vm_pq_pubkey(
+                    RuntimeOrigin::signed(1),
+                    NODE_ID,
+                    key.public()
+                ),
+                sp_runtime::DispatchError::BadOrigin
+            );
+            assert_noop!(
+                ComputeScoring::add_kbs_pq_attestation_pubkey(RuntimeOrigin::signed(1), key.public()),
+                sp_runtime::DispatchError::BadOrigin
+            );
+            let short: pallet_pq_keys::PqPublicKey = BoundedVec::try_from(vec![1u8; 32]).unwrap();
+            assert_noop!(
+                ComputeScoring::set_audit_vm_pq_pubkey(RuntimeOrigin::root(), NODE_ID, short.clone()),
+                Error::<TestRuntime>::InvalidPqPublicKey
+            );
+            assert_noop!(
+                ComputeScoring::add_kbs_pq_attestation_pubkey(RuntimeOrigin::root(), short),
+                Error::<TestRuntime>::InvalidPqPublicKey
+            );
+        });
+    }
+
+    #[test]
+    fn live_attestation_pq_happy_path() {
+        new_test_ext().execute_with(|| {
+            let key = PqKey::new(3);
+            assert_ok!(ComputeScoring::add_kbs_pq_attestation_pubkey(
+                RuntimeOrigin::root(),
+                key.public()
+            ));
+            assert!(KbsAttestationPubkeys::<TestRuntime>::get().contains(&key.id()));
+
+            let view = make_la_view(key.id());
+            let body = canonical_la_body(&view);
+            assert_ok!(ComputeScoring::submit_live_attestation_pq(
+                RuntimeOrigin::root(),
+                view.clone(),
+                BoundedVec::try_from(body.clone()).unwrap(),
+                key.sign(&body, PQ_LIVE_ATTESTATION_CONTEXT),
+            ));
+            let record = LastLiveAttestation::<TestRuntime>::get(vm_id_hash()).unwrap();
+            assert_eq!(record.attestation_seq, 1);
+            assert_eq!(record.body_hash, sp_io::hashing::sha2_256(&body));
+            assert_eq!(LiveAttestationCount::<TestRuntime>::get(view.epoch, vm_id_hash()), 1);
+        });
+    }
+
+    #[test]
+    fn live_attestation_keeps_schemes_apart() {
+        new_test_ext().execute_with(|| {
+            let key = PqKey::new(3);
+            let ed = ed25519::Pair::from_seed(&[0x42; 32]);
+            assert_ok!(ComputeScoring::add_kbs_pq_attestation_pubkey(
+                RuntimeOrigin::root(),
+                key.public()
+            ));
+            assert_ok!(ComputeScoring::set_kbs_attestation_pubkey(
+                RuntimeOrigin::root(),
+                ed.public().0
+            ));
+
+            // An ML-DSA key id is never checked as an Ed25519 key.
+            let view = make_la_view(key.id());
+            let body = canonical_la_body(&view);
+            assert_noop!(
+                ComputeScoring::submit_live_attestation(
+                    RuntimeOrigin::root(),
+                    view,
+                    make_la_signed(&ed, body),
+                ),
+                Error::<TestRuntime>::LiveAttestationRequiresPqSignature
+            );
+
+            // An Ed25519 KBS key cannot use the PQ call.
+            let view = make_la_view(ed.public().0);
+            let body = canonical_la_body(&view);
+            assert_noop!(
+                ComputeScoring::submit_live_attestation_pq(
+                    RuntimeOrigin::root(),
+                    view,
+                    BoundedVec::try_from(body.clone()).unwrap(),
+                    key.sign(&body, PQ_LIVE_ATTESTATION_CONTEXT),
+                ),
+                Error::<TestRuntime>::LiveAttestationKbsNotPostQuantum
+            );
+
+            // Wrong context.
+            let view = make_la_view(key.id());
+            let body = canonical_la_body(&view);
+            assert_noop!(
+                ComputeScoring::submit_live_attestation_pq(
+                    RuntimeOrigin::root(),
+                    view,
+                    BoundedVec::try_from(body.clone()).unwrap(),
+                    key.sign(&body, PQ_AUDIT_AGGREGATE_CONTEXT),
+                ),
+                Error::<TestRuntime>::InvalidLiveAttestationSignature
+            );
+        });
+    }
+
+    #[test]
+    fn kbs_pq_key_shares_allowlist_and_removal() {
+        new_test_ext().execute_with(|| {
+            let key = PqKey::new(3);
+            assert_ok!(ComputeScoring::add_kbs_pq_attestation_pubkey(
+                RuntimeOrigin::root(),
+                key.public()
+            ));
+            assert_noop!(
+                ComputeScoring::add_kbs_pq_attestation_pubkey(RuntimeOrigin::root(), key.public()),
+                Error::<TestRuntime>::KbsAttestationPubkeyAlreadyAllowed
+            );
+            assert_ok!(ComputeScoring::remove_kbs_attestation_pubkey(
+                RuntimeOrigin::root(),
+                key.id()
+            ));
+            assert!(KbsPqAttestationPubkeys::<TestRuntime>::get(key.id()).is_none());
+            assert!(!KbsAttestationPubkeys::<TestRuntime>::get().contains(&key.id()));
+
+            // MaxKbsAttestationPubkeys = 4 in mock; the PQ keys count against it.
+            for seed in 10..14u8 {
+                assert_ok!(ComputeScoring::add_kbs_pq_attestation_pubkey(
+                    RuntimeOrigin::root(),
+                    PqKey::new(seed).public()
+                ));
+            }
+            assert_noop!(
+                ComputeScoring::add_kbs_pq_attestation_pubkey(RuntimeOrigin::root(), key.public()),
+                Error::<TestRuntime>::KbsAttestationPubkeysFull
+            );
         });
     }
 }

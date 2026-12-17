@@ -7377,11 +7377,13 @@ dependencies = [
 name = "pallet-compute-scoring"
 version = "0.0.1"
 dependencies = [
+ "fips204",
  "frame-benchmarking",
  "frame-support",
  "frame-system",
  "hippius-types",
  "pallet-balances",
+ "pallet-pq-keys",
  "pallet-proxy 37.0.0",
  "pallet-registration",
  "pallet-timestamp",
