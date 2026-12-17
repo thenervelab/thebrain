@@ -32,11 +32,40 @@ type ECDSAPubKeyBytes = ConstU32<33>;
 // ECDSA signature bytes
 type ECDSASignatureBytes = ConstU32<65>;
 
+
+/// Validator time for one verify, in picoseconds: Stark ECDSA (generic-ec 0.4.5 + starknet-crypto 0.7.4) in Wasm (wasmtime 8.0.1, as the
+/// node runs it) measured on the testnet validator (n=300, 2026-12-15) at 22251.7 µs for a
+/// 32-byte message. Per byte: 1570.87 ns, measured on the validator; the validator's
+/// own 32 B vs 4096 B difference is within its run-to-run noise for most schemes, so the larger rate is used.
+pub const VERIFY_BASE_PS: u64 = 22_251_700_000;
+/// Extra validator time per message byte, in picoseconds. See [`VERIFY_BASE_PS`].
+pub const VERIFY_PER_BYTE_PS: u64 = 1_570_870;
+
+/// Gas for one call with `input_len` bytes of calldata: the validator time converted at the
+/// runtime's `WeightPerGas`, rounded up. The per-byte rate applies to the whole input (message,
+/// key, signature and ABI encoding), so it can be charged from the raw input before anything is
+/// decoded; the fixed part adds a few hundred bytes' worth.
+pub fn verify_gas<Runtime: pallet_evm::Config>(input_len: usize) -> u64 {
+	use sp_core::Get;
+	let ps = VERIFY_BASE_PS
+		.saturating_add(VERIFY_PER_BYTE_PS.saturating_mul(input_len as u64));
+	ps.div_ceil(Runtime::WeightPerGas::get().ref_time().max(1))
+}
+
 /// A precompile to verify EcdsaStark signature
 pub struct EcdsaStarkPrecompile<Runtime>(PhantomData<Runtime>);
 
 #[precompile_utils::precompile]
 impl<Runtime: pallet_evm::Config> EcdsaStarkPrecompile<Runtime> {
+	/// Charges the whole call (see [`verify_gas`]) from the raw input, before any argument
+	/// is decoded or copied, so an out-of-gas call does no work.
+	#[precompile::pre_check]
+	fn pre_check(handle: &mut impl PrecompileHandle) -> EvmResult {
+		let input_len = handle.input().len();
+		handle.record_cost(verify_gas::<Runtime>(input_len))?;
+		Ok(())
+	}
+
 	#[precompile::public("verify(bytes,bytes,bytes)")]
 	#[precompile::view]
 	fn verify(
