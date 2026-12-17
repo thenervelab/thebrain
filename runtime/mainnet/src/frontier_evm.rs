@@ -21,13 +21,10 @@ use crate::{
 };
 use frame_support::{pallet_prelude::*, parameter_types, traits::FindAuthor, weights::Weight};
 use sp_core::{crypto::ByteArray, H160, U256};
-use sp_runtime::{traits::BlakeTwo256, ConsensusEngineId, DigestItem, Permill};
+use sp_runtime::{traits::BlakeTwo256, ConsensusEngineId, Permill};
 use sp_std::{marker::PhantomData, prelude::*};
 // Frontier
-use hippius_primitives::{
-	evm::{GAS_LIMIT_POV_SIZE_RATIO, WEIGHT_PER_GAS},
-	impl_proxy_type,
-};
+use hippius_primitives::evm::WEIGHT_PER_GAS;
 use pallet_ethereum::PostLogContent;
 use pallet_evm::HashedAddressMapping;
 use pallet_evm_precompileset_assets_erc20::AddressToAssetId;
@@ -70,14 +67,21 @@ impl<F: FindAuthor<u32>> FindAuthor<H160> for FindAuthorTruncated<F> {
 	}
 }
 
-impl_proxy_type!();
-
 parameter_types! {
-	/// EVM gas limit
+	/// EVM gas limit: the most gas one Normal extrinsic can carry. An Ethereum transaction's
+	/// weight is its gas limit times `WeightPerGas`, and `CheckWeight` refuses anything above
+	/// the Normal `max_extrinsic`, so a transaction at the full block gas limit must fit in it.
 	pub BlockGasLimit: U256 = U256::from(
-		NORMAL_DISPATCH_RATIO * MAXIMUM_BLOCK_WEIGHT.ref_time() / WEIGHT_PER_GAS
+		BlockWeights::get()
+			.get(frame_support::dispatch::DispatchClass::Normal)
+			.max_extrinsic
+			.expect("Normal extrinsics have a weight limit configured; qed")
+			.ref_time() / WEIGHT_PER_GAS
 	);
-	pub const GasLimitPovSizeRatio: u64 = GAS_LIMIT_POV_SIZE_RATIO;
+	/// No proof-size (PoV) metering for EVM execution. Block proof size is unbounded on this
+	/// solochain, and with a ratio > 0 every EVM transaction would pay
+	/// `max(gas, proof_bytes * ratio)` and fail once its proof passes `gas_limit / ratio`.
+	pub const GasLimitPovSizeRatio: u64 = 0;
 	pub WeightPerGas: Weight = Weight::from_parts(WEIGHT_PER_GAS, 0);
 	pub PrecompilesValue: HipiusPrecompiles<Runtime> = HipiusPrecompiles::<_>::new();
 }
@@ -86,46 +90,19 @@ parameter_types! {
 pub type CustomEVMCurrencyAdapter =
 	pallet_evm::EVMCurrencyAdapter<Balances, impls::HippocampusFees<Runtime>>;
 
-pub struct PrecompileGasWeightMapping<T>(PhantomData<T>);
-
-impl<T: pallet_evm::Config> pallet_evm::GasWeightMapping for PrecompileGasWeightMapping<T> {
-	fn gas_to_weight(gas: u64, without_base_weight: bool) -> Weight {
-		let target = H160::from_low_u64_be(2086);
-
-		// Check if we're in a precompile call context
-		if let Some(info) = frame_system::Pallet::<T>::digest().logs.iter().find_map(|log| {
-			if let DigestItem::PreRuntime(_, data) = log {
-				if data.starts_with(b"evm") {
-					return Some(data);
-				}
-			}
-			None
-		}) {
-			// If this is our precompile, return zero weight
-			if info.ends_with(&target.as_bytes()) {
-				return Weight::zero();
-			}
-		}
-
-		// For non-precompile calls, use the default mapping
-		let _gas_price = T::FeeCalculator::min_gas_price();
-		let base =
-			if without_base_weight { Weight::zero() } else { T::BlockWeights::get().base_block };
-		base.saturating_add(Weight::from_parts(gas, 0))
-	}
-
-	fn weight_to_gas(weight: Weight) -> u64 {
-		weight.ref_time()
-	}
-}
-
 impl pallet_evm::Config for Runtime {
 	type FeeCalculator = BaseFee;
-	type GasWeightMapping = PrecompileGasWeightMapping<Self>;
+	/// Gas and weight convert at `WeightPerGas` (25,000 ps per gas), the same rate `BlockGasLimit`
+	/// is derived from, with no proof size (see `GasLimitPovSizeRatio`). EVM execution is
+	/// therefore counted in block weight at its real cost.
+	type GasWeightMapping = pallet_evm::FixedGasWeightMapping<Self>;
 	type WeightPerGas = WeightPerGas;
 	type BlockHashMapping = pallet_ethereum::EthereumBlockHashMapping<Self>;
 	type CallOrigin = pallet_evm::EnsureAddressRoot<AccountId>;
-	type WithdrawOrigin = pallet_evm::EnsureAddressTruncated;
+	// `withdraw` is off for good. EnsureAddressTruncated let any account whose first 20 bytes
+	// equal an H160 take that address's balance, which isn't tied to holding its key. EVM funds
+	// leave through an EVM transfer instead.
+	type WithdrawOrigin = pallet_evm::EnsureAddressNever<AccountId>;
 	type AddressMapping = HashedAddressMapping<BlakeTwo256>;
 	type Currency = Balances;
 	type RuntimeEvent = RuntimeEvent;

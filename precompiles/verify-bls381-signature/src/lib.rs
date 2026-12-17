@@ -26,11 +26,40 @@ mod mock;
 #[cfg(test)]
 mod tests;
 
+
+/// Validator time for one verify, in picoseconds: BLS12-381 (snowbridge-milagro-bls 1.5.4) in Wasm (wasmtime 8.0.1, as the
+/// node runs it) measured on the testnet validator (n=300, 2026-12-15) at 68718.7 µs for a
+/// 32-byte message. Per byte: 495.1 ns, the laptop rate (73.24 ns) times this scheme's validator/laptop ratio (6.76); the validator's
+/// own 32 B vs 4096 B difference is within its run-to-run noise for most schemes, so the larger rate is used.
+pub const VERIFY_BASE_PS: u64 = 68_718_700_000;
+/// Extra validator time per message byte, in picoseconds. See [`VERIFY_BASE_PS`].
+pub const VERIFY_PER_BYTE_PS: u64 = 495_100;
+
+/// Gas for one call with `input_len` bytes of calldata: the validator time converted at the
+/// runtime's `WeightPerGas`, rounded up. The per-byte rate applies to the whole input (message,
+/// key, signature and ABI encoding), so it can be charged from the raw input before anything is
+/// decoded; the fixed part adds a few hundred bytes' worth.
+pub fn verify_gas<Runtime: pallet_evm::Config>(input_len: usize) -> u64 {
+	use sp_core::Get;
+	let ps = VERIFY_BASE_PS
+		.saturating_add(VERIFY_PER_BYTE_PS.saturating_mul(input_len as u64));
+	ps.div_ceil(Runtime::WeightPerGas::get().ref_time().max(1))
+}
+
 /// A precompile to verify Bls-381 signatures
 pub struct Bls381Precompile<Runtime>(PhantomData<Runtime>);
 
 #[precompile_utils::precompile]
 impl<Runtime: pallet_evm::Config> Bls381Precompile<Runtime> {
+	/// Charges the whole call (see [`verify_gas`]) from the raw input, before any argument
+	/// is decoded or copied, so an out-of-gas call does no work.
+	#[precompile::pre_check]
+	fn pre_check(handle: &mut impl PrecompileHandle) -> EvmResult {
+		let input_len = handle.input().len();
+		handle.record_cost(verify_gas::<Runtime>(input_len))?;
+		Ok(())
+	}
+
 	#[precompile::public("verify(bytes,bytes,bytes)")]
 	#[precompile::view]
 	fn verify(

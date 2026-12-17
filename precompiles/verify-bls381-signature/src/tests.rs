@@ -112,3 +112,62 @@ fn signature_verification_works_with_bls318() {
 			.execute_returns(true);
 	});
 }
+
+#[test]
+fn verify_charges_its_cost_up_front() {
+	ExtBuilder.build().execute_with(|| {
+		const BLS_SECRET_KEY: [u8; 32] = [
+			78, 252, 122, 126, 32, 0, 75, 89, 252, 31, 42, 130, 254, 88, 6, 90, 138, 202, 135, 194,
+			233, 117, 181, 75, 96, 238, 79, 100, 237, 59, 140, 111,
+		];
+		let secret_key = SecretKey::from_bytes(&BLS_SECRET_KEY).unwrap();
+		let pub_key = PublicKey::from_secret_key(&secret_key);
+		let signature = hex!["0042"];
+		let message = hex!["00"];
+
+		let call = || PCall::verify {
+			public_bytes: pub_key.as_uncompressed_bytes().into(),
+			signature_bytes: signature.into(),
+			message: message.into(),
+		};
+		let input_len = Vec::<u8>::from(call()).len();
+		precompiles()
+			.prepare_test(
+				TestAccount::Alex,
+				H160::from_low_u64_be(1),
+				call(),
+			)
+			.expect_cost(crate::verify_gas::<Runtime>(input_len))
+			.expect_no_logs()
+			.execute_returns(false);
+	});
+}
+
+#[test]
+fn verify_runs_out_of_gas_below_its_cost() {
+	ExtBuilder.build().execute_with(|| {
+		const BLS_SECRET_KEY: [u8; 32] = [
+			78, 252, 122, 126, 32, 0, 75, 89, 252, 31, 42, 130, 254, 88, 6, 90, 138, 202, 135, 194,
+			233, 117, 181, 75, 96, 238, 79, 100, 237, 59, 140, 111,
+		];
+		let secret_key = SecretKey::from_bytes(&BLS_SECRET_KEY).unwrap();
+		let pub_key = PublicKey::from_secret_key(&secret_key);
+		let signature = hex!["0042"];
+		let message = hex!["00"];
+
+		let call = || PCall::verify {
+			public_bytes: pub_key.as_uncompressed_bytes().into(),
+			signature_bytes: signature.into(),
+			message: message.into(),
+		};
+		let input_len = Vec::<u8>::from(call()).len();
+		precompiles()
+			.prepare_test(
+				TestAccount::Alex,
+				H160::from_low_u64_be(1),
+				call(),
+			)
+			.with_target_gas(Some(crate::verify_gas::<Runtime>(input_len) - 1))
+			.execute_error(fp_evm::ExitError::OutOfGas);
+	});
+}

@@ -180,6 +180,8 @@ xcm-executor = { workspace = true }
 polkadot-parachain-primitives = { workspace = true }
 
 [dev-dependencies]
+# Calls the EVM precompiles end to end (MockHandle).
+precompile-utils = { workspace = true, features = ["std", "testing"] }
 serde_json = { workspace = true, features = ["std"] }
 # Integration tests compute expected payouts with the same money math the
 # pallets use on-chain.
