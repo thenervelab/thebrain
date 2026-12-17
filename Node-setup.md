@@ -155,14 +155,15 @@ chmod -R 777 /opt/hippius/data
 
 # Run Validator Node in Docker. Don't add --rpc-methods=Unsafe or --unsafe-rpc-external:
 # unsafe RPC can read node-local offchain storage and change the keystore. Use `hippius key insert`.
+# RPC and metrics are published on 127.0.0.1 only.
 docker run -d --name hippius-validator \
   --user 1000:1000 \
-  -p 30333:30333 -p 9933:9933 -p 9944:9944 -p 9615:9615 \
+  -p 30333:30333 -p 127.0.0.1:9944:9944 -p 127.0.0.1:9615:9615 \
   -v /opt/hippius/data:/data \
   -v /opt/hippius/data/chains/hippius-testnet/network/secret_ed25519:/data/node-key \
   hippius-node \
-  --validator \                       
-  --name="hippius-testnet-validator" \   
+  --validator \
+  --name="hippius-testnet-validator" \
   --bootnodes=/ip4/91.134.72.142/tcp/30333/ws/p2p/12D3KooWRJdyfLdhPzyQrUHKWdEooNPsNFWRTfCS8tDSeysPDxVR
 ```
 

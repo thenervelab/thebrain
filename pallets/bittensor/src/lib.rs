@@ -915,25 +915,21 @@ pub mod pallet {
 				version_key_res as u64,
 			);
 			let extrinsic = crate::set_weights::sign(&call, |key| {
-				// finney's spec version and genesis hash, falling back to the configured
-				// ones; the nonce must come from finney.
-				let spec_version = Self::finney_rpc("state_getRuntimeVersion", "[]")
-					.ok()
-					.and_then(|r| r.get("specVersion").and_then(Value::as_u64))
-					.map(|v| v as u32)
-					.unwrap_or_else(T::DefaultSpecVersion::get);
-				let genesis = Self::finney_rpc("chain_getBlockHash", "[0]")
-					.ok()
-					.and_then(|r| r.as_str().map(String::from))
-					.unwrap_or_else(|| String::from(T::DefaultGenesisHash::get()));
+				// finney's runtime version, falling back to the configured one. The genesis
+				// hash is the configured one, not the RPC's: it binds the signature to finney.
+				let version = Self::finney_rpc("state_getRuntimeVersion", "[]").ok();
+				let field = |name: &str| version.as_ref().and_then(|r| r.get(name)).and_then(Value::as_u64).map(|v| v as u32);
+				let spec_version = field("specVersion").unwrap_or_else(T::DefaultSpecVersion::get);
+				let transaction_version =
+					field("transactionVersion").unwrap_or(crate::set_weights::DEFAULT_TRANSACTION_VERSION);
 				let genesis_hash: [u8; 32] =
-					hex::decode(genesis.trim_start_matches("0x")).ok()?.try_into().ok()?;
+					hex::decode(T::DefaultGenesisHash::get().trim_start_matches("0x")).ok()?.try_into().ok()?;
 				let account = AccountId32::from(<[u8; 32]>::try_from(AsRef::<[u8]>::as_ref(key)).ok()?).to_ss58check();
 				let nonce = Self::finney_rpc("system_accountNextIndex", &format!("[\"{}\"]", account))
 					.map_err(|_| log::error!("❌ Can't read the hips account's nonce on finney"))
 					.ok()?
 					.as_u64()?;
-				Some(crate::set_weights::Chain { spec_version, genesis_hash, nonce })
+				Some(crate::set_weights::Chain { spec_version, transaction_version, genesis_hash, nonce })
 			})
 			.ok_or_else(|| {
 				log::error!("❌ No hips key to sign set_weights with, or finney unreachable");
@@ -953,14 +949,21 @@ pub mod pallet {
 				.add_header("Content-Type", "application/json")
 				.deadline(deadline)
 				.send()
-				.map_err(|_| http::Error::IoError)?;
-			let response = pending.try_wait(deadline).map_err(|_| http::Error::DeadlineReached)??;
-			if response.code != 200 {
-				return Err(http::Error::Unknown);
+				.map_err(|_| http::Error::IoError);
+			let result = pending.and_then(|p| p.try_wait(deadline).map_err(|_| http::Error::DeadlineReached)?).and_then(
+				|response| {
+					if response.code != 200 {
+						return Err(http::Error::Unknown);
+					}
+					let body = response.body().collect::<Vec<u8>>();
+					let json: Value = serde_json::from_slice(&body).map_err(|_| http::Error::Unknown)?;
+					json.get("result").cloned().ok_or(http::Error::Unknown)
+				},
+			);
+			if let Err(e) = &result {
+				log::warn!("finney RPC {} failed: {:?}", method, e);
 			}
-			let body = response.body().collect::<Vec<u8>>();
-			let json: Value = serde_json::from_slice(&body).map_err(|_| http::Error::Unknown)?;
-			json.get("result").cloned().ok_or(http::Error::Unknown)
+			result
 		}
 
 		pub fn submit_to_chain(rpc_url: &str, encoded_call_data: &str) -> Result<(), http::Error> {

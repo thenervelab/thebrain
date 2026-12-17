@@ -13,12 +13,13 @@ pub const HIPS: sp_core::crypto::KeyTypeId = sp_core::crypto::KeyTypeId(*b"hips"
 pub const SUBTENSOR_PALLET: u8 = 0x07;
 /// `set_weights`'s call index.
 pub const SET_WEIGHTS_CALL: u8 = 0x00;
-/// finney's transaction version.
-pub const TRANSACTION_VERSION: u32 = 1;
+/// finney's transaction version when its runtime version can't be read.
+pub const DEFAULT_TRANSACTION_VERSION: u32 = 1;
 
 /// What the signature commits to on finney's side.
 pub struct Chain {
 	pub spec_version: u32,
+	pub transaction_version: u32,
 	pub genesis_hash: [u8; 32],
 	pub nonce: u64,
 }
@@ -38,7 +39,7 @@ fn extra(nonce: u64) -> impl Encode {
 pub fn signing_payload(call: &[u8], chain: &Chain) -> Vec<u8> {
 	let mut payload = call.to_vec();
 	extra(chain.nonce).encode_to(&mut payload);
-	(chain.spec_version, TRANSACTION_VERSION, chain.genesis_hash, chain.genesis_hash, Option::<[u8; 32]>::None)
+	(chain.spec_version, chain.transaction_version, chain.genesis_hash, chain.genesis_hash, Option::<[u8; 32]>::None)
 		.encode_to(&mut payload);
 	if payload.len() > 256 {
 		sp_io::hashing::blake2_256(&payload).to_vec()

@@ -8,7 +8,7 @@ use sp_keystore::{testing::MemoryKeystore, Keystore, KeystoreExt};
 use sp_runtime::traits::Verify;
 
 fn chain() -> Chain {
-	Chain { spec_version: 247, genesis_hash: [9; 32], nonce: 5 }
+	Chain { spec_version: 247, transaction_version: 3, genesis_hash: [9; 32], nonce: 5 }
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn set_weights_is_signed_with_the_hips_key_in_the_old_layout() {
 			[
 				call.clone(),
 				(0u8, Compact(5u64), Compact(0u128), 0u8).encode(),
-				(247u32, 1u32, [9u8; 32], [9u8; 32], Option::<[u8; 32]>::None).encode()
+				(247u32, 3u32, [9u8; 32], [9u8; 32], Option::<[u8; 32]>::None).encode()
 			]
 			.concat()
 		);
