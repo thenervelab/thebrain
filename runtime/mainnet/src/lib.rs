@@ -27,6 +27,8 @@ pub mod impls;
 pub mod migrations;
 #[cfg(test)]
 mod fee_free_tests;
+#[cfg(test)]
+mod registration_tests;
 pub mod precompiles;
 pub mod signed_extensions;
 #[cfg(test)]
@@ -1847,6 +1849,8 @@ parameter_types! {
 	pub const ComputeMinerInitialFee: Balance = 150_000_000_000; // 150 tokens
 	pub const GpuMinerInitialFee: Balance = 150_000_000_000; // 150 tokens
 	pub const ReportRequestsClearInterval : u32 = 1000;
+	/// Node-owner swap offers expire after 7 days if not accepted.
+	pub const OwnerSwapOfferExpiry: BlockNumber = 7 * DAYS;
 }
 
 impl pallet_registration::Config for Runtime {
@@ -1871,6 +1875,7 @@ impl pallet_registration::Config for Runtime {
 	type ConsensusPeriod = ConsensusPeriod;
 	type EpochDuration = ConstU32<100>; // epoch pin checks clear duration
 	type ReportRequestsClearInterval = ReportRequestsClearInterval;
+	type OwnerSwapOfferExpiry = OwnerSwapOfferExpiry;
 }
 
 parameter_types! {
@@ -2462,6 +2467,7 @@ type Migrations = (
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
 	migrations::SeedArionAdminAccounts<Runtime>,
 	migrations::RekeyQueuedSlashes<Runtime>,
+	migrations::PruneDegradedFromOwnerToNode<Runtime>,
 );
 
 /// Block type as expected by this runtime.
