@@ -7,10 +7,10 @@ import { u8aToHex } from '@polkadot/util';
 import { DEV_PHRASE, TX_CONTEXT, derivePqKey, pqSeedFromSuri } from '../src/index.js';
 
 const VECTORS = [
-  ['//Alice', '0x0b6bcd0ee31f24a8d7c5fa0712aac25eac203e4dfe58c4adf2b95ccb4e18f6e1'],
-  ['//Alice///pw', '0x76a9afb2516b6a3b7d35e565ec587184c053bc846c5c3331151c1e0d84aae829'],
-  [DEV_PHRASE, '0x500c30f3b6b025d99f03e16fa63f5bc3af8798c39f8822dd12717c08802178f3'],
-  [`${DEV_PHRASE}//hippius//1`, '0xd363d76369a6335463a5efb7a0e049751e046f7d69436349ffdb560a4edfeb31'],
+  ['//Alice', '0x6f98bbfe43246748259103c1546c4777f4b99e762a3cfa4b3438c2fdabcd9595'],
+  ['//Alice///pw', '0x401ef46467cddb8dcd8c073aa5e3d355d1c95c6a934d05420c7fd894463c3fcf'],
+  [DEV_PHRASE, '0x47f643482742e684e887c31e946750e7089a319fc7c55d7722c9f79075f8ce46'],
+  [`${DEV_PHRASE}//hippius//1`, '0xe1f023a1fdf97620fc4f1a27148995c5b06d1eead02617bdad66306e6ce9d988'],
 ];
 
 test('PQ seeds match the shared vectors', () => {
@@ -45,10 +45,16 @@ test('random keys restore from their 32-byte backup', async () => {
   assert.throws(() => pqKeyFromSeed('0x1234'));
 });
 
-test('ecdsa accounts get no deterministic PQ key', () => {
-  assert.throws(() => pqSeedFromSuri('//Alice', { type: 'ecdsa' }), /randomPqKey/);
-  // The type is required: no silent sr25519 default.
+test('the PQ seed comes from the mnemonic entropy, not any account key', () => {
+  // ecdsa accounts with a mnemonic derive too: their secret key (the sr25519 mini-secret) is not
+  // what the PQ root is made from.
+  const sr = u8aToHex(pqSeedFromSuri('//Alice', { type: 'sr25519' }));
+  assert.equal(u8aToHex(pqSeedFromSuri('//Alice', { type: 'ecdsa' })), sr);
+  assert.equal(u8aToHex(pqSeedFromSuri('//Alice', { type: 'ed25519' })), sr);
+  // Raw hex seeds have no entropy: random PQ key instead.
+  assert.throws(() => pqSeedFromSuri(`0x${'11'.repeat(32)}`, { type: 'sr25519' }), /randomPqKey/);
+  assert.throws(() => pqSeedFromSuri(`0x${'11'.repeat(32)}//1`, { type: 'sr25519' }), /randomPqKey/);
+  // The type is required: no silent default.
   assert.throws(() => derivePqKey('//Alice'), /key type/);
   assert.throws(() => derivePqKey('//Alice', { type: 'ethereum' }), /randomPqKey/);
-  assert.equal(u8aToHex(pqSeedFromSuri('//Alice', { type: 'ed25519' })), u8aToHex(pqSeedFromSuri('//Alice', { type: 'sr25519' })));
 });

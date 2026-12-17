@@ -137,11 +137,10 @@ impl PqKey {
 	}
 }
 
-/// Wallet derivation of an ML-DSA-65 key-generation seed from the secret URI that controls the
-/// sr25519 account (must match `tools/pq-js`):
-/// blake2b-256("hippius/pq/keygen/v1" ‖ mini-secret ‖ for each junction: [hard ? 1 : 0] ‖ chain code).
-/// The mini-secret can't be recovered from an sr25519 public key, so the PQ key stays safe when
-/// the classical one doesn't.
+/// Wallet derivation (WALLET-SPEC v2, must match `tools/pq-js`) of an ML-DSA-65 key-generation
+/// seed from a mnemonic secret URI: a PQ root from the BIP-39 entropy, then
+/// blake2b-256("hippius/pq/keygen/v2" ‖ pq_root ‖ for each junction: [hard ? 1 : 0] ‖ chain code).
+/// Raw hex seeds are refused.
 fn pq_seed_from_suri(suri: &str) -> Result<[u8; 32], String> {
 	// The node derives offchain workers' PQ keys with the same function (pallet_pq_keys::ocw).
 	pallet_pq_keys::ocw::pq_seed_from_suri(suri).map_err(Into::into)
@@ -403,10 +402,10 @@ mod tests {
 	fn pq_seed_matches_js_vectors() {
 		let dev = sp_core::crypto::DEV_PHRASE;
 		for (suri, seed) in [
-			("//Alice".to_string(), "0b6bcd0ee31f24a8d7c5fa0712aac25eac203e4dfe58c4adf2b95ccb4e18f6e1"),
-			("//Alice///pw".to_string(), "76a9afb2516b6a3b7d35e565ec587184c053bc846c5c3331151c1e0d84aae829"),
-			(dev.to_string(), "500c30f3b6b025d99f03e16fa63f5bc3af8798c39f8822dd12717c08802178f3"),
-			(format!("{dev}//hippius//1"), "d363d76369a6335463a5efb7a0e049751e046f7d69436349ffdb560a4edfeb31"),
+			("//Alice".to_string(), "6f98bbfe43246748259103c1546c4777f4b99e762a3cfa4b3438c2fdabcd9595"),
+			("//Alice///pw".to_string(), "401ef46467cddb8dcd8c073aa5e3d355d1c95c6a934d05420c7fd894463c3fcf"),
+			(dev.to_string(), "47f643482742e684e887c31e946750e7089a319fc7c55d7722c9f79075f8ce46"),
+			(format!("{dev}//hippius//1"), "e1f023a1fdf97620fc4f1a27148995c5b06d1eead02617bdad66306e6ce9d988"),
 		] {
 			assert_eq!(hex::encode(pq_seed_from_suri(&suri).unwrap()), seed, "{suri}");
 		}

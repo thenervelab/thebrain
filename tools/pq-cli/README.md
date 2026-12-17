@@ -20,7 +20,7 @@ Signing rules:
 - The **bind proof** is an ML-DSA-65 signature over SCALE `(genesis_hash, account)` with context `hippius/pq/bind/v1`.
 
 `--pq-seed` takes:
-- a secret URI (mnemonic, `0x…` 32-byte seed or `//Alice`, with paths and `///password`): the key is derived the way wallets do (WALLET-SPEC.md). A `0x…` value is a **mini-secret**, not the ML-DSA seed itself.
+- a secret URI (mnemonic or `//Alice`, with paths and `///password`): the key is derived the way wallets do (WALLET-SPEC.md, v2). A raw `0x…` hex seed has no deterministic PQ key: use `raw:0x…` with a random seed.
 - `raw:0x…`: 32 bytes used directly as the ML-DSA key-generation seed. Use this to restore a `randomPqKey()` backup from tools/pq-js.
 - `env:NAME`: any of the above, read from environment variable `NAME`, so the secret isn't on the command line (or in shell history and `ps`).
 - `dev:anything`: blake2_256 of the string. It's guessable, so only use it on local test chains.

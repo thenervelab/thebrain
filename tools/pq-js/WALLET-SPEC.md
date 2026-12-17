@@ -1,6 +1,6 @@
 # Hippius post-quantum accounts: integration spec for wallets
 
-**Status: draft, not yet on mainnet (thenervelab/thebrain #96). Version 1.**
+**Status: draft, not yet on mainnet (thenervelab/thebrain #96). Version 2** (v2 changed the key derivation, §1; nothing was bound on mainnet under v1).
 
 This is everything a wallet (browser extension, mobile, hardware) needs to sign for a Hippius account that has a post-quantum key bound. The reference code is `src/index.js` in this package (JavaScript, `@noble/post-quantum`) and `tools/pq-cli` (Rust, `fips204`). Both produce identical keys and signatures.
 
@@ -11,30 +11,32 @@ An account keeps its SS58 address. It binds an **ML-DSA-65** (FIPS 204) public k
 ## 1. Key derivation
 
 ```
-mini_secret  = the 32-byte sr25519 mini-secret for the phrase and password
-               (substrate-bip39: PBKDF2-HMAC-SHA512 of the BIP-39 entropy, as polkadot.js
-               mnemonicToMiniSecret), or the 32 bytes of a 0x… hex seed
+entropy      = the BIP-39 entropy of the phrase (16–32 bytes; polkadot.js mnemonicToEntropy)
+password     = the URI's ///password, UTF-8 ("" if none)
+pq_root      = PBKDF2-HMAC-SHA512(entropy,
+                 salt = "hippius-pq-root-v2" ‖ u32_le(len(password)) ‖ password,
+                 rounds = 2048)[0..32]
 junction_i   = [1 if hard else 0] ‖ chain_code_i
                (chain codes exactly as polkadot.js keyExtractPath / sp-core DeriveJunction)
-seed         = blake2b-256("hippius/pq/keygen/v1" ‖ mini_secret ‖ junction_1 ‖ … ‖ junction_n)
+seed         = blake2b-256("hippius/pq/keygen/v2" ‖ pq_root ‖ junction_1 ‖ … ‖ junction_n)
 (pk, sk)     = ML-DSA-65.KeyGen_internal(seed)          FIPS 204 Algorithm 6, ξ = seed
 ```
 
 - `//Alice`-style URIs are the dev phrase plus the path, as in polkadot.js.
 - Hard and soft junctions both give independent keys. There is no public derivation.
 - Public key: 1,952 bytes. Signature: 3,309 bytes.
-- An account with no seed phrase (imported only from a JSON keystore) uses a random 32-byte `seed`. That seed is then the backup the user has to keep.
-- **sr25519 and ed25519 accounts only.** Their signing scalar is a SHA-512 of the mini-secret, so breaking the classical key doesn't reveal the mini-secret. For an **ecdsa** account the mini-secret is the secp256k1 secret key itself (at the root), so breaking it would give away the PQ seed too. Wallets must not derive a PQ key for ecdsa (or Ethereum) accounts: use a random `seed` instead.
-- **Node accounts** (the `hips` keystore key of a validator or miner node) must stay bound to the key derived from their keystore secret URI. The node derives that key to sign its offchain transactions. If such an account is bound or rotated to any other key (for example a random one), the node can't sign its reports any more and stops sending them.
+- **Why from the entropy:** `pq_root` is a separate PBKDF2 of the entropy, not the sr25519 mini-secret. The mini-secret is also what an ecdsa account's secret key is made from, so breaking any classical key made from the same mnemonic (sr25519, ed25519 or ecdsa) gives nothing towards `pq_root`. sr25519, ed25519 and ecdsa accounts with a mnemonic all derive this way.
+- **No deterministic key without a mnemonic.** A raw `0x…` hex seed, an account imported only from a JSON keystore, an Ethereum (BIP-44) account, or a hardware wallet that won't export the entropy uses a random 32-byte `seed` instead. That seed is then the backup the user has to keep. Browser extensions must derive inside the extension: dApps never see the entropy.
+- **Node accounts** (the `hips` keystore key of a validator or miner node) must stay bound to the key the node holds: derived from their keystore secret URI, or, for a `hips` key inserted as a raw hex seed, the random seed the node made and stored in its keystore folder (file `68707172…`, key type `hpqr`; back it up with the keystore). The node signs its offchain transactions with that key. If such an account is bound or rotated to any other key, the node can't sign its reports any more and stops sending them.
 
 **Test vectors** (`seed`, before KeyGen):
 
 | Secret URI | seed |
 |---|---|
-| `//Alice` | `0x0b6bcd0ee31f24a8d7c5fa0712aac25eac203e4dfe58c4adf2b95ccb4e18f6e1` |
-| `//Alice///pw` | `0x76a9afb2516b6a3b7d35e565ec587184c053bc846c5c3331151c1e0d84aae829` |
-| `bottom drive obey lake curtain smoke basket hold race lonely fit walk` | `0x500c30f3b6b025d99f03e16fa63f5bc3af8798c39f8822dd12717c08802178f3` |
-| same phrase + `//hippius//1` | `0xd363d76369a6335463a5efb7a0e049751e046f7d69436349ffdb560a4edfeb31` |
+| `//Alice` | `0x6f98bbfe43246748259103c1546c4777f4b99e762a3cfa4b3438c2fdabcd9595` |
+| `//Alice///pw` | `0x401ef46467cddb8dcd8c073aa5e3d355d1c95c6a934d05420c7fd894463c3fcf` |
+| `bottom drive obey lake curtain smoke basket hold race lonely fit walk` | `0x47f643482742e684e887c31e946750e7089a319fc7c55d7722c9f79075f8ce46` |
+| same phrase + `//hippius//1` | `0xe1f023a1fdf97620fc4f1a27148995c5b06d1eead02617bdad66306e6ce9d988` |
 
 ## 2. Is the account bound?
 

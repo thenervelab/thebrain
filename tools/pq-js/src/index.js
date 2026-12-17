@@ -18,46 +18,55 @@ import {
   blake2AsU8a,
   decodeAddress,
   keyExtractSuri,
-  mnemonicToMiniSecret,
+  mnemonicToEntropy,
   mnemonicValidate,
+  pbkdf2Encode,
 } from '@polkadot/util-crypto';
 
-export const KEYGEN_CONTEXT = stringToU8a('hippius/pq/keygen/v1');
+export const KEYGEN_CONTEXT = stringToU8a('hippius/pq/keygen/v2');
+export const PQ_ROOT_SALT = stringToU8a('hippius-pq-root-v2');
 export const TX_CONTEXT = stringToU8a('hippius/pq/tx/v1');
 export const BIND_CONTEXT = stringToU8a('hippius/pq/bind/v1');
 export const ML_DSA_65_SIGNATURE_INDEX = 3;
 export const DEV_PHRASE = 'bottom drive obey lake curtain smoke basket hold race lonely fit walk';
 
-/** The 32-byte mini-secret a secret URI's phrase stands for (what sr25519 keys are made from). */
-function miniSecret(phrase, password = '') {
-  if (isHex(phrase, 256)) return hexToU8a(phrase);
-  if (!mnemonicValidate(phrase)) throw new Error('secret URI: not a valid mnemonic or 32-byte hex seed');
-  return mnemonicToMiniSecret(phrase, password);
+/**
+ * The PQ root for a mnemonic: PBKDF2-HMAC-SHA512 of its BIP-39 entropy, salted with
+ * "hippius-pq-root-v2" ‖ u32le(password length) ‖ password, 2048 rounds, first 32 bytes.
+ * Not the sr25519 mini-secret (that is also an ecdsa account's secret key), so breaking any
+ * classical key made from the same mnemonic gives nothing towards it.
+ */
+function pqRoot(phrase, password = '') {
+  if (isHex(phrase)) {
+    throw new Error('no deterministic PQ key for a raw hex seed: use randomPqKey() and back up its seed');
+  }
+  if (!mnemonicValidate(phrase)) throw new Error('secret URI: not a valid mnemonic');
+  const pass = stringToU8a(password);
+  const len = new Uint8Array(4);
+  new DataView(len.buffer).setUint32(0, pass.length, true);
+  return pbkdf2Encode(mnemonicToEntropy(phrase), u8aConcat(PQ_ROOT_SALT, len, pass), 2048).password.slice(0, 32);
 }
 
 /**
- * The FIPS 204 key-generation seed for a secret URI:
- * blake2b-256(KEYGEN_CONTEXT ‖ mini-secret ‖ for each junction: [hard ? 1 : 0] ‖ chain code).
+ * The FIPS 204 key-generation seed for a secret URI (WALLET-SPEC.md, v2):
+ * blake2b-256(KEYGEN_CONTEXT ‖ pqRoot ‖ for each junction: [hard ? 1 : 0] ‖ chain code).
  *
- * The mini-secret is never derivable from an sr25519 public key (an attacker who breaks
- * sr25519 learns the expanded signing scalar, not the seed behind it), so this key stays safe
- * when the classical one doesn't. Each derivation path gets its own PQ key.
+ * `type` is the account's key type (pair.type) and is required. sr25519, ed25519 and ecdsa
+ * accounts with a mnemonic derive; raw hex seeds and ethereum (BIP-44) accounts don't: use
+ * randomPqKey() for those. Each derivation path gets its own PQ key.
  */
 export function pqSeedFromSuri(suri, { type } = {}) {
-  // Required, so an ecdsa caller can't fall into the sr25519 default.
   if (type === undefined) {
     throw new Error("pass the account's key type: derivePqKey(suri, { type: pair.type })");
   }
-  // For an ecdsa account the mini-secret IS the secp256k1 secret key (at the root), so breaking
-  // the classical key would give away this seed: use randomPqKey() for those.
-  if (type !== 'sr25519' && type !== 'ed25519') {
+  if (type !== 'sr25519' && type !== 'ed25519' && type !== 'ecdsa') {
     throw new Error(`no deterministic PQ key for ${type} accounts: use randomPqKey() and back up its seed`);
   }
   // `//Alice` means the dev phrase + `//Alice`, as in polkadot.js Keyring and sp-core.
   const { phrase, password, path } = keyExtractSuri(suri.startsWith('//') ? `${DEV_PHRASE}${suri}` : suri);
-  const secret = miniSecret(phrase, password);
+  const root = pqRoot(phrase, password);
   const junctions = path.map((j) => u8aConcat(new Uint8Array([j.isHard ? 1 : 0]), j.chainCode));
-  return blake2AsU8a(u8aConcat(KEYGEN_CONTEXT, secret, ...junctions), 256);
+  return blake2AsU8a(u8aConcat(KEYGEN_CONTEXT, root, ...junctions), 256);
 }
 
 /**

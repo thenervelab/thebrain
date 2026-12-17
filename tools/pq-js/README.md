@@ -17,18 +17,18 @@ await api.tx.balances.transferKeepAlive(dest, amount).signAndSend(pair.address, 
 ## Key derivation
 
 ```
-seed = blake2b-256("hippius/pq/keygen/v1" ‖ mini-secret ‖ for each junction: [hard ? 1 : 0] ‖ chain code)
+pq_root = PBKDF2-HMAC-SHA512(BIP-39 entropy, "hippius-pq-root-v2" ‖ u32le(len(password)) ‖ password, 2048)[0..32]
+seed    = blake2b-256("hippius/pq/keygen/v2" ‖ pq_root ‖ for each junction: [hard ? 1 : 0] ‖ chain code)
 (publicKey, secretKey) = ML-DSA-65.KeyGen(seed)          // FIPS 204, from the 32-byte seed
 ```
 
-- The mini-secret is what the mnemonic (and its `///password`) turns into, the same 32 bytes sr25519 keys come from. A `0x` 32-byte seed is used as-is, and `//Alice` means the dev phrase.
-- An attacker who breaks sr25519 learns the expanded signing scalar, not the mini-secret behind it, so the PQ key stays safe.
-- Only for sr25519 and ed25519 accounts. For an ecdsa account the mini-secret is the secp256k1 secret key, so `derivePqKey(suri, { type: 'ecdsa' })` throws: use `randomPqKey()` for those.
+- `pq_root` comes from the mnemonic's entropy with its own salt, not from the mini-secret any classical key is made from, so breaking a classical key from the same mnemonic (sr25519, ed25519 or ecdsa) doesn't reveal it. `//Alice` means the dev phrase.
+- sr25519, ed25519 and ecdsa accounts with a mnemonic. A raw `0x` hex seed or an `ethereum` account throws: use `randomPqKey()` for those.
 - A node's `hips` account must stay bound to the key derived from its keystore secret URI, because the node derives that key to sign its reports. Never bind or rotate a node account to any other key (for example `randomPqKey()`): the node would stop sending its offchain transactions.
 - Every derivation path (`//hippius//1`) gives a different PQ key.
 - `tools/pq-cli` uses the same derivation. Both have the same test vectors (`test/derive.test.js`, `tools/pq-cli/src/main.rs`).
 
-Accounts that exist only as a polkadot.js JSON keystore don't hold the mini-secret. For them the wallet uses `randomPqKey()` and the user backs up the 32-byte `seed` it returns; `pqKeyFromSeed(seed)` restores the key.
+Accounts that exist only as a polkadot.js JSON keystore don't hold the mnemonic. For them the wallet uses `randomPqKey()` and the user backs up the 32-byte `seed` it returns; `pqKeyFromSeed(seed)` restores the key.
 
 Binding holds a deposit (`PqKeys::BindDeposit`, 1 UNIT on mainnet) for the key's ~2 KB of state, so the account needs that much free balance. There is no unbind, so the deposit stays held; root recovery (`force_set_pq_key`) takes none.
 
