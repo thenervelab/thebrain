@@ -80,12 +80,12 @@ pub mod pallet {
 	use frame_support::storage::{with_transaction, TransactionOutcome};
 	use frame_support::traits::{Currency, ExistenceRequirement, ReservableCurrency};
 	use frame_system::{
-		offchain::{AppCrypto, SendTransactionTypes},
+		offchain::{AppCrypto, CreateSignedTransaction, SendSignedTransaction, SendTransactionTypes, Signer},
 		pallet_prelude::*,
 	};
 	use pallet_registration::NodeType;
 	use pallet_registration::Pallet as RegistrationPallet;
-	use pallet_utils::Pallet as UtilsPallet;
+	#[allow(unused_imports)]
 	use scale_info::prelude::string::String;
 	use serde_json::Value;
 	use sp_runtime::Saturating;
@@ -108,6 +108,7 @@ pub mod pallet {
 		+ pallet_metagraph::Config
 		+ pallet_staking::Config
 		+ SendTransactionTypes<Call<Self, I>>
+		+ CreateSignedTransaction<Call<Self, I>>
 		+ pallet_registration::Config
 		+ pallet_utils::Config
 		+ pallet_balances::Config
@@ -372,144 +373,24 @@ pub mod pallet {
 			_block_number: BlockNumberFor<T>,
 			ranking_instance_id: u32,
 		) -> Result<(), &'static str> {
-			// generate hex and call rpc
-			let hex_result = Self::get_hex_for_submit_rankings(
-				weights,
-				all_nodes_ss58,
-				node_ids,
-				node_types,
-				ranking_instance_id,
-			)
-			.map_err(|e| {
-				log::error!("❌ Failed to get signed rankings hex: {:?}", e);
-				"Failed to get signed rankings hex"
-			})?;
-
-			let local_rpc_url = <T as pallet::Config<I>>::LocalRpcUrl::get();
-			// Now use the hex_result in the function
-			UtilsPallet::<T>::submit_to_chain(&local_rpc_url, &hex_result).map_err(|e| {
-				log::error!("❌ Failed to submit the extrinsic for rankings info: {:?}", e);
-				"Failed to submit the extrinsic for rankings info"
-			})?;
-
-			// Return a successful `Result`
-			Ok(())
-		}
-
-		pub fn get_hex_for_submit_rankings(
-			weights: Vec<u16>,
-			all_nodes_ss58: Vec<Vec<u8>>,
-			node_ids: Vec<Vec<u8>>,
-			node_types: Vec<NodeType>,
-			ranking_instance_id: u32,
-		) -> Result<String, http::Error> {
-			let local_default_spec_version = T::LocalDefaultSpecVersion::get();
-			let local_default_genesis_hash = T::LocalDefaultGenesisHash::get();
-			let local_rpc_url = <T as pallet::Config<I>>::LocalRpcUrl::get();
-
-			let rpc_payload = format!(
-				r#"{{
-					"jsonrpc": "2.0",
-					"method": "submit_rankings",
-					"params": [{{
-						"weights": [{}],
-						"all_nodes_ss58": [{}],
-						"node_ids": [{}],
-						"node_types": [{}],
-						"ranking_instance_id": {},
-						"default_spec_version": {},
-						"default_genesis_hash": "{}",
-						"local_rpc_url": "{}"
-					}}],
-					"id": 1
-				}}"#,
-				weights.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(", "),
-				all_nodes_ss58
-					.iter()
-					.map(|ss58| format!(
-						"[{}]",
-						ss58.iter().map(|&b| b.to_string()).collect::<Vec<_>>().join(", ")
-					))
-					.collect::<Vec<_>>()
-					.join(", "),
-				node_ids
-					.iter()
-					.map(|id| format!(
-						"[{}]",
-						id.iter().map(|&b| b.to_string()).collect::<Vec<_>>().join(", ")
-					))
-					.collect::<Vec<_>>()
-					.join(", "),
-				node_types
-					.iter()
-					.map(|nt| format!(
-						"\"{}\"",
-						match nt {
-							NodeType::Validator => "Validator",
-							NodeType::StorageMiner => "StorageMiner",
-							NodeType::StorageS3 => "StorageS3",
-							NodeType::ComputeMiner => "ComputeMiner",
-							NodeType::GpuMiner => "GpuMiner",
-						}
-					))
-					.collect::<Vec<_>>()
-					.join(", "),
-				ranking_instance_id,
-				local_default_spec_version,
-				local_default_genesis_hash,
-				local_rpc_url
-			);
-
-			// Convert the JSON value to a string
-			let rpc_payload_string = rpc_payload.to_string();
-
-			let deadline = sp_io::offchain::timestamp().add(Duration::from_millis(2_000));
-
-			let body = vec![rpc_payload_string];
-			let request = sp_runtime::offchain::http::Request::post(local_rpc_url, body);
-
-			let pending = request
-				.add_header("Content-Type", "application/json")
-				.deadline(deadline)
-				.send()
-				.map_err(|err| {
-					log::error!("❌ Error making Request: {:?}", err);
-					sp_runtime::offchain::http::Error::IoError
-				})?;
-
-			let response = pending.try_wait(deadline).map_err(|err| {
-				log::error!("❌ Error getting Response: {:?}", err);
-				sp_runtime::offchain::http::Error::DeadlineReached
-			})??;
-
-			if response.code != 200 {
-				log::error!("❌ RPC call failed with status code: {}", response.code);
-				return Err(http::Error::Unknown);
+			// Signed by the runtime (`CreateSignedTransaction`), which signs with the account's
+			// PQ key once it is bound; the old RPC signer only knew sr25519. This instance's own
+			// call, so `ranking_instance_id` no longer picks the pallet.
+			let _ = ranking_instance_id;
+			let call = Call::<T, I>::update_rankings { weights, all_nodes_ss58, node_ids, node_types };
+			match Signer::<T, <T as Config<I>>::AuthorityId>::any_account().send_signed_transaction(|_| call.clone()) {
+				Some((_, Ok(()))) => Ok(()),
+				Some((_, Err(()))) => {
+					log::error!(
+						"❌ Failed to submit the extrinsic for rankings info (a PQ-bound account needs its PQ key on this node)"
+					);
+					Err("Failed to submit the extrinsic for rankings info")
+				},
+				None => {
+					log::error!("❌ No hips key in the keystore to sign rankings with");
+					Err("Failed to submit the extrinsic for rankings info")
+				},
 			}
-
-			let body = response.body().collect::<Vec<u8>>();
-			let body_str = sp_std::str::from_utf8(&body).map_err(|_| {
-				log::error!("❌ Response body is not valid UTF-8");
-				http::Error::Unknown
-			})?;
-
-			// Parse the JSON response
-			let json_response: Value = serde_json::from_str(body_str).map_err(|_| {
-				log::error!("❌ Failed to parse JSON response");
-				http::Error::Unknown
-			})?;
-
-			// Extract the hex string from the result field
-			let hex_result = json_response
-				.get("result")
-				.and_then(Value::as_str) // Get the result as a string
-				.ok_or_else(|| {
-					log::error!("❌ 'result' field not found in response");
-					http::Error::Unknown
-				})?;
-
-			// Return the hex string
-			Ok(hex_result.to_string())
 		}
 
 		/// Update rankings based on node ids and their corresponding weights

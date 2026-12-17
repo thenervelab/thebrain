@@ -39,3 +39,7 @@ jobs:
       # and all integration suites in runtime/mainnet/tests/*.
       - name: Run runtime tests
         run: cargo test -p hippius-mainnet-runtime --lib --test '*'
+
+      # pallet-pq-keys unit tests and the NIST ACVP ML-DSA-65 vectors.
+      - name: Run pq-keys tests (ACVP vectors)
+        run: cargo test -p pallet-pq-keys
