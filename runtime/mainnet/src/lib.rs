@@ -33,6 +33,8 @@ pub mod signed_extensions;
 mod fee_tests;
 #[cfg(test)]
 mod evm_deploy_tests;
+#[cfg(test)]
+mod era_payout_tests;
 pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;
@@ -974,14 +976,18 @@ impl pallet_staking::EraPayout<Balance> for MarketplaceRewardPayout {
 			AccountId32::from_ss58check("5GEudEYMVWJr64Y3599urXfG1tg4u7iNFWmBYZUET2YTdPkn")
 				.expect("Invalid SS58 address");
 
-		if registration_balance > 0 {
+		// Split only what is above the existential deposit: the transfers use KeepAlive, so
+		// splitting the full balance would make the last validator transfer fail.
+		let distributable = registration_balance
+			.saturating_sub(<Balances as frame_support::traits::Currency<AccountId>>::minimum_balance());
+		if distributable > 0 {
 			// Calculate amounts for each destination
-			let staking_amount = registration_balance
+			let staking_amount = distributable
 				.checked_mul(50u32.into())
 				.and_then(|x| x.checked_div(100u32.into()))
 				.unwrap_or_default();
 
-			let treasury_amount = registration_balance
+			let treasury_amount = distributable
 				.checked_mul(50u32.into())
 				.and_then(|x| x.checked_div(100u32.into()))
 				.unwrap_or_default();
@@ -1061,13 +1067,11 @@ impl pallet_staking::EraPayout<Balance> for MarketplaceRewardPayout {
 		let mut payout = 0u32.into();
 
 		if staking_pot_balance > 0 {
-			// Withdraw the pot's balance to create a NegativeImbalance that is dropped.
-			// This alone has no net effect on total_issuance under pallet_balances semantics.
-			// However, the subsequent staking payout calls deposit_creating and passes the
-			// PositiveImbalance to Reward::on_unbalanced. Since Reward = () in this runtime,
-			// that PositiveImbalance is dropped, decreasing total_issuance. Net effect per era:
-			// total_issuance -= payout + rewarded_amount. The pot is effectively transferred
-			// to stakers, but total_issuance is *not* issuance-neutral (pre-existing issue).
+			// Withdraw the pot's balance; dropping the NegativeImbalance burns it (total_issuance
+			// goes down by the pot). Staking then mints rewards as they are paid out
+			// (deposit_creating; with Reward = () the PositiveImbalance is dropped, which raises
+			// total_issuance). So issuance comes back as rewards are claimed: rewards never
+			// claimed, and rounding, leave total_issuance lower than before.
 
 			// Account reaping after the first drain. `AllowDeath` reaps the pot once the balance hits zero,
 			// so every sudo refill must send at least the existential deposit (ED) to recreate the account.
