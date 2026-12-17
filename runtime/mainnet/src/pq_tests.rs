@@ -5,6 +5,7 @@ use crate::*;
 use fips204::ml_dsa_65;
 use fips204::traits::{KeyGen, SerDes, Signer};
 use frame_support::{assert_noop, assert_ok, traits::Currency};
+use pallet_pq_keys::ProofOf;
 use parity_scale_codec::Encode;
 use sp_core::{sr25519, Pair};
 use sp_runtime::{
@@ -344,13 +345,55 @@ fn delegate_rule_only_applies_to_bound_accounts() {
 	});
 }
 
-fn proof_for(who: &AccountId, key: &PqKey) -> (pallet_pq_keys::PqPublicKey, pallet_pq_keys::PqSignature) {
-	let proof = key.sign(&PqKeys::bind_message(who), pallet_pq_keys::BIND_CONTEXT);
+/// `key` and its proof of possession for `op` on `who` (against the key bound now).
+fn proof_for(who: &AccountId, key: &PqKey, op: ProofOf) -> (pallet_pq_keys::PqPublicKey, pallet_pq_keys::PqSignature) {
+	let (msg, ctx) = PqKeys::proof_message(who, op);
+	let proof = key.sign(&msg, ctx);
 	(key.1.clone().try_into().unwrap(), proof.try_into().unwrap())
 }
 
 fn signs_as(who: &AccountId, by: By) -> bool {
 	signer_of(signed_xt(who, transfer(), 0, by)).as_ref() == Some(who)
+}
+
+#[test]
+fn a_proof_works_only_for_its_operation_and_the_key_it_was_made_against() {
+	ext().execute_with(|| {
+		let (_, who) = alice();
+		let (k1, k2, k3) = (PqKey::new(1), PqKey::new(2), PqKey::new(3));
+		bind(&who, &k1);
+
+		// A bind proof (or a force-set one) is not a rotate proof.
+		for op in [ProofOf::Bind, ProofOf::ForceSet] {
+			let (pk, proof) = proof_for(&who, &k2, op);
+			signs(&who);
+			assert_noop!(
+				PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof),
+				pallet_pq_keys::Error::<Runtime>::InvalidProof
+			);
+		}
+
+		// A rotate proof to k2, made while k1 is bound...
+		let (pk2, to_k2) = proof_for(&who, &k2, ProofOf::Rotate);
+		signs(&who);
+		assert_ok!(PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk2.clone(), to_k2.clone()));
+		// ...then to k3...
+		let (pk3, to_k3) = proof_for(&who, &k3, ProofOf::Rotate);
+		signs(&who);
+		assert_ok!(PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk3, to_k3));
+		// ...can't be replayed to go back to k2.
+		signs(&who);
+		assert_noop!(
+			PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk2.clone(), to_k2),
+			pallet_pq_keys::Error::<Runtime>::InvalidProof
+		);
+		// Nor can root use a rotate proof.
+		let (_, rotate_proof) = proof_for(&who, &k2, ProofOf::Rotate);
+		assert_noop!(
+			PqKeys::force_set_pq_key(RuntimeOrigin::root(), who.clone(), pk2, rotate_proof),
+			pallet_pq_keys::Error::<Runtime>::InvalidProof
+		);
+	});
 }
 
 #[test]
@@ -360,7 +403,7 @@ fn owner_can_rotate_their_pq_key() {
 		let (old, new) = (PqKey::new(1), PqKey::new(2));
 
 		// Only bound accounts can rotate.
-		let (pk, proof) = proof_for(&who, &new);
+		let (pk, proof) = proof_for(&who, &new, ProofOf::Rotate);
 		signs(&who);
 		assert_eq!(
 			PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk.clone(), proof.clone()),
@@ -368,9 +411,11 @@ fn owner_can_rotate_their_pq_key() {
 		);
 		bind(&who, &old);
 		signs(&who);
+		// Made against the key bound now.
+		let (pk, proof) = proof_for(&who, &new, ProofOf::Rotate);
 
 		// The new key must come with its own proof of possession.
-		let (_, old_proof) = proof_for(&who, &old);
+		let (_, old_proof) = proof_for(&who, &old, ProofOf::Rotate);
 		assert_eq!(
 			PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk.clone(), old_proof),
 			Err(pallet_pq_keys::Error::<Runtime>::InvalidProof.into())
@@ -388,13 +433,13 @@ fn root_can_recover_an_account_with_a_lost_pq_key() {
 		let (_, who) = alice();
 		let (lost, replacement) = (PqKey::new(1), PqKey::new(2));
 		bind(&who, &lost);
-		let (pk, proof) = proof_for(&who, &replacement);
+		let (pk, proof) = proof_for(&who, &replacement, ProofOf::ForceSet);
 
 		// Root only.
 		assert!(PqKeys::force_set_pq_key(RuntimeOrigin::signed(who.clone()), who.clone(), pk.clone(), proof.clone())
 			.is_err());
 		// The replacement key's holder must sign the proof, even for root.
-		let (_, bad) = proof_for(&account(9), &replacement);
+		let (_, bad) = proof_for(&account(9), &replacement, ProofOf::ForceSet);
 		assert_eq!(
 			PqKeys::force_set_pq_key(RuntimeOrigin::root(), who.clone(), pk.clone(), bad),
 			Err(pallet_pq_keys::Error::<Runtime>::InvalidProof.into())
@@ -421,7 +466,7 @@ fn classical_freeze_rejects_classical_signatures_for_everyone_and_is_reversible(
 
 		// Frozen-out accounts come back through root recovery.
 		let rescue = PqKey::new(3);
-		let (pk, proof) = proof_for(&unbound, &rescue);
+		let (pk, proof) = proof_for(&unbound, &rescue, ProofOf::ForceSet);
 		assert_ok!(PqKeys::force_set_pq_key(RuntimeOrigin::root(), unbound.clone(), pk, proof));
 		assert!(signs_as(&unbound, By::Pq(&rescue)));
 
@@ -456,7 +501,7 @@ fn a_delegate_cannot_rotate_the_accounts_pq_key() {
 		bind(&real, &PqKey::new(1));
 		// A delegate with its own PQ key passes the delegate rule...
 		bind(&delegate, &PqKey::new(2));
-		let (pk, proof) = proof_for(&real, &thief_key);
+		let (pk, proof) = proof_for(&real, &thief_key, ProofOf::Rotate);
 		let rotate = RuntimeCall::PqKeys(pallet_pq_keys::Call::rotate_pq_key { public: pk, proof });
 
 		// ...but the rotate isn't `real`'s own extrinsic, so it is refused (Any proxy).
@@ -591,7 +636,7 @@ fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 		// Without the deposit's worth of free balance, binding fails and nothing is stored.
 		let poor = account(20);
 		let _ = Balances::make_free_balance_be(&poor, PqBindDeposit::get() / 2);
-		let (pk, proof) = proof_for(&poor, &PqKey::new(1));
+		let (pk, proof) = proof_for(&poor, &PqKey::new(1), ProofOf::Bind);
 		signs(&poor);
 		assert!(PqKeys::bind_pq_key(RuntimeOrigin::signed(poor.clone()), pk, proof).is_err());
 		assert!(!PqKeys::is_bound(&poor));
@@ -601,7 +646,7 @@ fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 		let who = account(21);
 		fund(&who);
 		let free = Balances::free_balance(&who);
-		let (pk, proof) = proof_for(&who, &PqKey::new(1));
+		let (pk, proof) = proof_for(&who, &PqKey::new(1), ProofOf::Bind);
 		signs(&who);
 		assert_ok!(PqKeys::bind_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof));
 		assert_eq!(held(&who), PqBindDeposit::get());
@@ -611,14 +656,14 @@ fn binding_holds_a_deposit_that_rotation_and_recovery_do_not_add_to() {
 		);
 
 		// Rotation keeps the one deposit.
-		let (pk, proof) = proof_for(&who, &PqKey::new(2));
+		let (pk, proof) = proof_for(&who, &PqKey::new(2), ProofOf::Rotate);
 		signs(&who);
 		assert_ok!(PqKeys::rotate_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof));
 		assert_eq!(held(&who), PqBindDeposit::get());
 
 		// Root recovery takes no deposit, even from an unfunded, unbound account.
 		let lost = account(22);
-		let (pk, proof) = proof_for(&lost, &PqKey::new(3));
+		let (pk, proof) = proof_for(&lost, &PqKey::new(3), ProofOf::ForceSet);
 		assert_ok!(PqKeys::force_set_pq_key(RuntimeOrigin::root(), lost.clone(), pk, proof));
 		assert!(PqKeys::is_bound(&lost));
 		assert_eq!(held(&lost), 0);
@@ -663,7 +708,7 @@ mod ocw {
 		let seed = pq_seed_from_suri(suri).unwrap();
 		let entry = node_seed_entry(&seed, who.as_ref());
 		sp_io::offchain::local_storage_set(StorageKind::PERSISTENT, &seed_key(who.as_ref()), &entry.value);
-		let public = sp_io::crypto::ecdsa_generate(WRAP_KEY_TYPE, Some(entry.wrap_suri.into_bytes()));
+		let public = sp_io::crypto::ed25519_generate(WRAP_KEY_TYPE, Some(entry.wrap_suri.into_bytes()));
 		assert_eq!(public, entry.wrap_public);
 	}
 
@@ -919,4 +964,190 @@ fn offchain_transactions_expire_before_the_next_report() {
 	// A valid mortal era: a power of two from 4 up to BlockHashCount.
 	assert!(crate::OCW_TX_MORTALITY.is_power_of_two() && crate::OCW_TX_MORTALITY >= 4);
 	assert!(crate::OCW_TX_MORTALITY <= BlockHashCount::get() as u64);
+}
+
+// --- Sealed (keyless) accounts ---
+
+fn remark() -> RuntimeCall {
+	RuntimeCall::System(frame_system::Call::remark { remark: vec![1] })
+}
+
+/// Applies `call` signed classically by `pair` with its next nonce.
+fn apply_by(pair: &sr25519::Pair, call: RuntimeCall) -> sp_runtime::ApplyExtrinsicResult {
+	let who = AccountId::from(pair.public());
+	let xt = signed_xt(&who, call, System::account_nonce(&who), By::Sr(pair));
+	Executive::apply_extrinsic(xt)
+}
+
+fn sealed(who: &AccountId) -> bool {
+	PqKeys::is_sealed(who)
+}
+
+#[test]
+fn root_seals_keyless_accounts_so_nothing_can_sign_or_bind_for_them() {
+	ext().execute_with(|| {
+		let (pair, who) = alice();
+		fund(&who);
+		let list = || frame_support::BoundedVec::try_from(vec![who.clone()]).unwrap();
+
+		assert_noop!(PqKeys::seal_accounts(RuntimeOrigin::signed(who.clone()), list()), sp_runtime::DispatchError::BadOrigin);
+		assert_ok!(PqKeys::seal_accounts(RuntimeOrigin::root(), list()));
+		System::assert_last_event(pallet_pq_keys::Event::AccountSealed { who: who.clone() }.into());
+
+		// No classical signature, no bind (own or root's).
+		assert!(!signs_as(&who, By::Sr(&pair)));
+		let (pk, proof) = proof_for(&who, &PqKey::new(1), ProofOf::Bind);
+		signs(&who);
+		assert_noop!(PqKeys::bind_pq_key(RuntimeOrigin::signed(who.clone()), pk, proof), pallet_pq_keys::Error::<Runtime>::Sealed);
+		let (pk, proof) = proof_for(&who, &PqKey::new(1), ProofOf::ForceSet);
+		assert_noop!(
+			PqKeys::force_set_pq_key(RuntimeOrigin::root(), who.clone(), pk, proof),
+			pallet_pq_keys::Error::<Runtime>::Sealed
+		);
+
+		// Root can undo a mistake.
+		assert_noop!(PqKeys::unseal_accounts(RuntimeOrigin::signed(who.clone()), list()), sp_runtime::DispatchError::BadOrigin);
+		assert_ok!(PqKeys::unseal_accounts(RuntimeOrigin::root(), list()));
+		assert!(signs_as(&who, By::Sr(&pair)));
+	});
+}
+
+#[test]
+fn a_bound_account_that_gets_sealed_cannot_sign_with_pq_either() {
+	ext().execute_with(|| {
+		let (_, who) = alice();
+		let key = PqKey::new(2);
+		bind(&who, &key);
+		assert!(signs_as(&who, By::Pq(&key)));
+		assert!(PqKeys::seal(&who));
+		assert!(!signs_as(&who, By::Pq(&key)));
+	});
+}
+
+#[test]
+fn pure_proxies_are_sealed_when_created_and_still_work_through_the_proxy() {
+	ext().execute_with(|| {
+		let (_, who) = alice();
+		fund(&who);
+		assert_ok!(Proxy::create_pure(RuntimeOrigin::signed(who.clone()), ProxyType::Any, 0, 0));
+		let pure = Proxy::pure_account(&who, &ProxyType::Any, 0, None);
+		assert!(sealed(&pure));
+		assert!(!PqKeys::classical_allowed(&pure));
+
+		fund(&pure);
+		assert_ok!(proxied_transfer(&who, &pure));
+	});
+}
+
+#[test]
+fn multisig_and_derivative_accounts_are_sealed_on_first_use() {
+	ext().execute_with(|| {
+		let (alice_pair, alice) = alice();
+		fund(&alice);
+		let bob = account(2);
+		let multi = |a: &AccountId, b: &AccountId, t: u16| {
+			let mut all = vec![a.clone(), b.clone()];
+			all.sort();
+			Multisig::multi_account_id(&all, t)
+		};
+
+		// A 1-of-2 multisig call, signed directly.
+		let call = RuntimeCall::Multisig(pallet_multisig::Call::as_multi_threshold_1 {
+			other_signatories: vec![bob.clone()],
+			call: Box::new(remark()),
+		});
+		assert!(!sealed(&multi(&alice, &bob, 1)));
+		assert_ok!(apply_by(&alice_pair, call).unwrap());
+		assert!(sealed(&multi(&alice, &bob, 1)));
+
+		// A derivative account, inside a batch.
+		let call = RuntimeCall::Utility(pallet_utility::Call::batch {
+			calls: vec![RuntimeCall::Utility(pallet_utility::Call::as_derivative { index: 3, call: Box::new(remark()) })],
+		});
+		assert_ok!(apply_by(&alice_pair, call).unwrap());
+		assert!(sealed(&Utility::derivative_account_id(alice.clone(), 3)));
+
+		// A 2-of-2 multisig started for `carol` through a proxy: the multisig of `carol`, not
+		// of the proxy, is sealed.
+		let carol = account(3);
+		add_proxy(&carol, &alice);
+		let call = RuntimeCall::Proxy(pallet_proxy::Call::proxy {
+			real: MultiAddress::Id(carol.clone()),
+			force_proxy_type: None,
+			call: Box::new(RuntimeCall::Multisig(pallet_multisig::Call::approve_as_multi {
+				threshold: 2,
+				other_signatories: vec![bob.clone()],
+				maybe_timepoint: None,
+				call_hash: [0; 32],
+				max_weight: Weight::zero(),
+			})),
+		});
+		assert_ok!(apply_by(&alice_pair, call).unwrap());
+		assert!(sealed(&multi(&carol, &bob, 2)));
+		assert!(!sealed(&multi(&alice, &bob, 2)));
+
+		// Signers themselves are never sealed.
+		assert!(!sealed(&alice) && !sealed(&carol));
+	});
+}
+
+#[test]
+fn one_extrinsic_seals_a_bounded_number_of_accounts() {
+	ext().execute_with(|| {
+		let (alice_pair, alice) = alice();
+		fund(&alice);
+		let n = crate::keyless::MAX_SEALS_PER_EXTRINSIC as u16 + 3;
+		let calls = (0..n)
+			.map(|i| RuntimeCall::Utility(pallet_utility::Call::as_derivative { index: i, call: Box::new(remark()) }))
+			.collect();
+		assert_ok!(apply_by(&alice_pair, RuntimeCall::Utility(pallet_utility::Call::batch { calls })).unwrap());
+		let count = (0..n).filter(|i| sealed(&Utility::derivative_account_id(alice.clone(), *i))).count();
+		assert_eq!(count, crate::keyless::MAX_SEALS_PER_EXTRINSIC);
+	});
+}
+
+#[test]
+fn an_evm_address_seals_its_mapped_account_on_its_first_transaction() {
+	use pallet_evm::AddressMapping;
+	ext().execute_with(|| {
+		let pair = sp_core::ecdsa::Pair::from_seed(&[0x42; 32]);
+		pallet_evm_chain_id::ChainId::<Runtime>::put(3799);
+		let chain_id = <Runtime as pallet_evm::Config>::ChainId::get();
+		let (gas_price, _) = <Runtime as pallet_evm::Config>::FeeCalculator::min_gas_price();
+		let message = ethereum::LegacyTransactionMessage {
+			nonce: 0.into(),
+			gas_price: gas_price * 2,
+			gas_limit: 21_000.into(),
+			action: ethereum::TransactionAction::Call(sp_core::H160::repeat_byte(0x35)),
+			value: 0.into(),
+			input: vec![],
+			chain_id: Some(chain_id),
+		};
+		let hash = message.hash().0;
+		let rs = pair.sign_prehashed(&hash).0;
+		let public = sp_io::crypto::secp256k1_ecdsa_recover(&rs, &hash).ok().unwrap();
+		let source = sp_core::H160::from_slice(&sp_io::hashing::keccak_256(&public)[12..]);
+		let mapped = <Runtime as pallet_evm::Config>::AddressMapping::into_account_id(source);
+		let _ = Balances::make_free_balance_be(&mapped, 1_000_000 * UNIT);
+		let signature = ethereum::TransactionSignature::new(
+			rs[64] as u64 + chain_id * 2 + 35,
+			sp_core::H256::from_slice(&rs[..32]),
+			sp_core::H256::from_slice(&rs[32..64]),
+		)
+		.unwrap();
+		let transaction = ethereum::TransactionV2::Legacy(ethereum::LegacyTransaction {
+			nonce: message.nonce,
+			gas_price: message.gas_price,
+			gas_limit: message.gas_limit,
+			action: message.action,
+			value: message.value,
+			input: message.input,
+			signature,
+		});
+		let xt = UncheckedExtrinsic::new_unsigned(RuntimeCall::Ethereum(pallet_ethereum::Call::transact { transaction }));
+
+		assert!(!sealed(&mapped));
+		assert_ok!(Executive::apply_extrinsic(xt).expect("valid transaction"));
+		assert!(sealed(&mapped));
+	});
 }

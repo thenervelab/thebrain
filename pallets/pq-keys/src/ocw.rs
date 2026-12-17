@@ -11,8 +11,9 @@
 //! wrapped ([`node_seed_entry`]): the unsafe `offchain_localStorageGet` RPC can read that
 //! storage, so it holds the seed XOR a pad that only a keystore key (type `hipq`, derived from
 //! the seed) can produce, and no RPC can read keystore secrets or sign with them. The entry names
-//! that key only by a hash of its public key: the pad is an ECDSA signature, so anyone holding
-//! the public key and able to break secp256k1 could rebuild it. The runtime's
+//! that key only by a hash of its public key. The pad is a (deterministic) Ed25519 signature: its
+//! nonce comes from the secret key's hash prefix, not from the scalar, so even someone who could
+//! recover the scalar from the public key (a broken curve) could not rebuild it. The runtime's
 //! `create_transaction` unwraps it when the signer is bound ([`Pallet::ocw_signature`]).
 //!
 //! With `--pq-auto-bind`, the node also binds each unbound keystore account it holds a seed for
@@ -75,21 +76,22 @@ pub fn seed_key(account: &[u8]) -> Vec<u8> {
 	[SEED_PREFIX, account].concat()
 }
 
-/// Key type of the node's seed-wrapping key (ecdsa), kept in the node keystore.
+/// Key type of the node's seed-wrapping key (ed25519), kept in the node keystore.
 pub const WRAP_KEY_TYPE: sp_core::crypto::KeyTypeId = sp_core::crypto::KeyTypeId(*b"hipq");
 /// Stored seed: blake2-256 of the wrapping key's public key (32 bytes) ‖ seed XOR pad (32 bytes).
 /// Only the hash: the public key itself stays in the keystore (as the key file's name).
 const WRAPPED_LEN: usize = 32 + 32;
 
 /// How a stored seed names its wrapping key.
-pub fn wrap_key_tag(public: &sp_core::ecdsa::Public) -> [u8; 32] {
+pub fn wrap_key_tag(public: &sp_core::ed25519::Public) -> [u8; 32] {
 	sp_io::hashing::blake2_256(public.as_ref())
 }
 
-/// What the wrapping key signs (prehashed) for `account`. ECDSA signing is deterministic
-/// (RFC 6979), so the signature, hashed, is a fixed pad only the keystore key can reproduce.
+/// What the wrapping key signs for `account`. Ed25519 signing is deterministic (RFC 8032), so
+/// the signature, hashed, is a fixed pad only the keystore key can reproduce: its nonce comes
+/// from SHA-512(secret)'s second half, which the public key doesn't determine.
 pub fn wrap_message(account: &[u8]) -> [u8; 32] {
-	sp_io::hashing::blake2_256(&[b"hippius/pq/seed-wrap/v1".as_slice(), account].concat())
+	sp_io::hashing::blake2_256(&[b"hippius/pq/seed-wrap/v2".as_slice(), account].concat())
 }
 
 fn xor_pad(signature: &[u8], data: &[u8; 32]) -> [u8; 32] {
@@ -102,16 +104,16 @@ fn xor_pad(signature: &[u8], data: &[u8; 32]) -> [u8; 32] {
 #[cfg(feature = "std")]
 pub struct NodeSeedEntry {
 	pub wrap_suri: String,
-	pub wrap_public: sp_core::ecdsa::Public,
+	pub wrap_public: sp_core::ed25519::Public,
 	pub value: Vec<u8>,
 }
 
 #[cfg(feature = "std")]
 pub fn node_seed_entry(seed: &[u8; 32], account: &[u8]) -> NodeSeedEntry {
-	use sp_core::{ecdsa, Pair as _};
-	let secret = sp_io::hashing::blake2_256(&[b"hippius/pq/seed-wrap-key/v1".as_slice(), seed].concat());
-	let pair = ecdsa::Pair::from_seed(&secret);
-	let signature = pair.sign_prehashed(&wrap_message(account));
+	use sp_core::{ed25519, Pair as _};
+	let secret = sp_io::hashing::blake2_256(&[b"hippius/pq/seed-wrap-key/v2".as_slice(), seed].concat());
+	let pair = ed25519::Pair::from_seed(&secret);
+	let signature = pair.sign(&wrap_message(account));
 	let mut value = wrap_key_tag(&pair.public()).to_vec();
 	value.extend_from_slice(&xor_pad(signature.as_ref(), seed));
 	NodeSeedEntry { wrap_suri: format!("0x{}", hex::encode(secret)), wrap_public: pair.public(), value }
@@ -127,23 +129,43 @@ pub fn sign_with_seed(seed: &[u8; 32], msg: &[u8], ctx: &[u8], rnd: &[u8; 32]) -
 	KG::keygen_from_seed(seed).1.try_sign_with_seed(rnd, msg, ctx).ok()
 }
 
-/// The PQ key-generation seed for a secret URI, as wallets derive it (WALLET-SPEC.md):
-/// blake2b-256("hippius/pq/keygen/v1" ‖ mini-secret ‖ for each junction: [hard ? 1 : 0] ‖ chain code).
+/// Domain of the PQ key-generation seed (v2).
+pub const KEYGEN_CONTEXT: &[u8] = b"hippius/pq/keygen/v2";
+/// PBKDF2 salt prefix of the PQ root (v2).
+pub const PQ_ROOT_SALT: &[u8] = b"hippius-pq-root-v2";
+
+/// The ML-DSA-65 key-generation seed for a secret URI, as wallets derive it (WALLET-SPEC.md):
+///
+/// ```text
+/// pq_root = PBKDF2-HMAC-SHA512(entropy, "hippius-pq-root-v2" ‖ u32le(len(password)) ‖ password, 2048)[..32]
+/// seed    = blake2b-256("hippius/pq/keygen/v2" ‖ pq_root ‖ (hard ? 1 : 0, chain code) per junction)
+/// ```
+///
+/// `entropy` is the BIP-39 entropy of the phrase, not any account's key: breaking a classical key
+/// made from the same mnemonic (an ecdsa one, whose secret is the sr25519 mini-secret) gives
+/// nothing towards `pq_root`. Raw hex seeds have no entropy to start from and are refused: those
+/// accounts use a random PQ key.
 #[cfg(feature = "std")]
 pub fn pq_seed_from_suri(suri: &str) -> Result<[u8; 32], &'static str> {
-	use sp_core::{crypto::{DeriveJunction, ExposeSecret, Pair as _, SecretUri, DEV_PHRASE}, sr25519};
+	use sp_core::crypto::{DeriveJunction, ExposeSecret, SecretUri, DEV_PHRASE};
 	// `//Alice` means the dev phrase + `//Alice`, as in polkadot.js and sp-core.
 	let suri = if suri.starts_with("//") { format!("{DEV_PHRASE}{suri}") } else { suri.to_string() };
 	let uri: SecretUri = suri.parse().map_err(|_| "bad secret URI")?;
 	let phrase = uri.phrase.expose_secret();
-	let password = uri.password.as_ref().map(|p| p.expose_secret().as_str());
-	let mini: [u8; 32] = if let Some(h) = phrase.strip_prefix("0x") {
-		hex::decode(h).ok().and_then(|b| b.try_into().ok()).ok_or("hex seed must be 32 bytes")?
-	} else {
-		sr25519::Pair::from_phrase(phrase, password).map_err(|_| "bad mnemonic")?.1
-	};
-	let mut data = b"hippius/pq/keygen/v1".to_vec();
-	data.extend_from_slice(&mini);
+	if phrase.starts_with("0x") {
+		return Err("no deterministic PQ key for a raw hex seed: use a random PQ key");
+	}
+	let password = uri.password.as_ref().map(|p| p.expose_secret().as_str()).unwrap_or("");
+	let entropy = bip39::Mnemonic::parse_in(bip39::Language::English, phrase.as_str())
+		.map_err(|_| "bad mnemonic")?
+		.to_entropy();
+	let mut salt = PQ_ROOT_SALT.to_vec();
+	salt.extend_from_slice(&(password.len() as u32).to_le_bytes());
+	salt.extend_from_slice(password.as_bytes());
+	let mut root = [0u8; 64];
+	pbkdf2::pbkdf2_hmac::<sha2::Sha512>(&entropy, &salt, 2048, &mut root);
+	let mut data = KEYGEN_CONTEXT.to_vec();
+	data.extend_from_slice(&root[..32]);
 	for j in &uri.junctions {
 		let (hard, cc) = match j {
 			DeriveJunction::Hard(cc) => (1u8, cc),
@@ -175,10 +197,10 @@ impl<T: Config> Pallet<T> {
 		if value.len() != WRAPPED_LEN {
 			return None;
 		}
-		let public = sp_io::crypto::ecdsa_public_keys(WRAP_KEY_TYPE)
+		let public = sp_io::crypto::ed25519_public_keys(WRAP_KEY_TYPE)
 			.into_iter()
 			.find(|p| wrap_key_tag(p)[..] == value[..32])?;
-		let signature = sp_io::crypto::ecdsa_sign_prehashed(WRAP_KEY_TYPE, &public, &wrap_message(&account))?;
+		let signature = sp_io::crypto::ed25519_sign(WRAP_KEY_TYPE, &public, &wrap_message(&account))?;
 		Some(xor_pad(signature.as_ref(), &value[32..].try_into().ok()?))
 	}
 
@@ -300,14 +322,16 @@ mod tests {
 	fn node_derivation_matches_the_wallet_vectors() {
 		let dev = sp_core::crypto::DEV_PHRASE;
 		for (suri, seed) in [
-			("//Alice".to_string(), "0b6bcd0ee31f24a8d7c5fa0712aac25eac203e4dfe58c4adf2b95ccb4e18f6e1"),
-			("//Alice///pw".to_string(), "76a9afb2516b6a3b7d35e565ec587184c053bc846c5c3331151c1e0d84aae829"),
-			(dev.to_string(), "500c30f3b6b025d99f03e16fa63f5bc3af8798c39f8822dd12717c08802178f3"),
-			(format!("{dev}//hippius//1"), "d363d76369a6335463a5efb7a0e049751e046f7d69436349ffdb560a4edfeb31"),
+			("//Alice".to_string(), "6f98bbfe43246748259103c1546c4777f4b99e762a3cfa4b3438c2fdabcd9595"),
+			("//Alice///pw".to_string(), "401ef46467cddb8dcd8c073aa5e3d355d1c95c6a934d05420c7fd894463c3fcf"),
+			(dev.to_string(), "47f643482742e684e887c31e946750e7089a319fc7c55d7722c9f79075f8ce46"),
+			(format!("{dev}//hippius//1"), "e1f023a1fdf97620fc4f1a27148995c5b06d1eead02617bdad66306e6ce9d988"),
 		] {
 			assert_eq!(hex::encode(pq_seed_from_suri(&suri).unwrap()), seed, "{suri}");
 		}
 		assert!(pq_seed_from_suri("not a mnemonic").is_err());
+		// A raw hex seed has no mnemonic entropy: no deterministic PQ key.
+		assert!(pq_seed_from_suri(&format!("0x{}", "11".repeat(32))).is_err());
 	}
 
 	#[test]
@@ -323,10 +347,16 @@ mod tests {
 		let keystore = MemoryKeystore::new();
 		keystore.insert(WRAP_KEY_TYPE, &entry.wrap_suri, entry.wrap_public.as_ref()).unwrap();
 		let signature = keystore
-			.ecdsa_sign_prehashed(WRAP_KEY_TYPE, &entry.wrap_public, &wrap_message(&account))
+			.ed25519_sign(WRAP_KEY_TYPE, &entry.wrap_public, &wrap_message(&account))
 			.unwrap()
 			.unwrap();
 		assert_eq!(xor_pad(signature.as_ref(), &entry.value[32..].try_into().unwrap()), seed);
+		// The same signature every time (RFC 8032 is deterministic), so the pad is stable.
+		let again = keystore
+			.ed25519_sign(WRAP_KEY_TYPE, &entry.wrap_public, &wrap_message(&account))
+			.unwrap()
+			.unwrap();
+		assert_eq!(signature, again);
 	}
 
 	#[test]

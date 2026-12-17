@@ -18,10 +18,17 @@ hex = { workspace = true }
 log = { workspace = true }
 frame-benchmarking = { optional = true, workspace = true }
 fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
+# Wallet / node key derivation (std only): the v2 PQ root from the mnemonic's entropy.
+bip39 = { package = "parity-bip39", version = "2.0.1", default-features = false, features = ["alloc"], optional = true }
+pbkdf2 = { version = "0.12.2", default-features = false, features = ["hmac"], optional = true }
+sha2 = { version = "0.10.8", default-features = false, optional = true }
 
 [features]
 default = ["std"]
 std = [
+	"dep:bip39",
+	"dep:pbkdf2",
+	"dep:sha2",
 	"codec/std",
 	"scale-info/std",
 	"frame-support/std",

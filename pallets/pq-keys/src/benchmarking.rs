@@ -31,10 +31,14 @@ use sp_runtime::traits::Saturating;
 
 /// A deterministic ML-DSA-65 key and its proof of possession for `who`.
 fn key_and_proof<T: Config>(seed: u8, who: &T::AccountId) -> (PqPublicKey, PqSignature) {
+	key_and_proof_for::<T>(seed, who, ProofOf::Bind)
+}
+
+/// The same, with the proof for `op` (against the key bound now).
+fn key_and_proof_for<T: Config>(seed: u8, who: &T::AccountId, op: ProofOf) -> (PqPublicKey, PqSignature) {
 	let (pk, sk) = ml_dsa_65::KG::keygen_from_seed(&[seed; 32]);
-	let proof = sk
-		.try_sign_with_seed(&[7; 32], &PqKeys::<T>::bind_message(who), BIND_CONTEXT)
-		.expect("ML-DSA signing");
+	let (msg, ctx) = PqKeys::<T>::proof_message(who, op);
+	let proof = sk.try_sign_with_seed(&[7; 32], &msg, ctx).expect("ML-DSA signing");
 	(pk.into_bytes().to_vec().try_into().unwrap(), proof.to_vec().try_into().unwrap())
 }
 
@@ -62,7 +66,7 @@ mod benchmarks {
 		let who: T::AccountId = whitelisted_caller();
 		let (old, _) = key_and_proof::<T>(1, &who);
 		PqKeyOf::<T>::insert(&who, old.clone());
-		let (pk, proof) = key_and_proof::<T>(2, &who);
+		let (pk, proof) = key_and_proof_for::<T>(2, &who, ProofOf::Rotate);
 		ExtrinsicSigner::<T>::put(&who);
 
 		#[extrinsic_call]
@@ -76,12 +80,37 @@ mod benchmarks {
 		let who: T::AccountId = account("who", 0, 0);
 		let (old, _) = key_and_proof::<T>(1, &who);
 		PqKeyOf::<T>::insert(&who, old);
-		let (pk, proof) = key_and_proof::<T>(2, &who);
+		let (pk, proof) = key_and_proof_for::<T>(2, &who, ProofOf::ForceSet);
 
 		#[extrinsic_call]
 		_(RawOrigin::Root, who.clone(), pk.clone(), proof);
 
 		assert_eq!(PqKeyOf::<T>::get(&who), Some(pk));
+	}
+
+	#[benchmark]
+	fn seal_accounts(n: Linear<1, MAX_SEAL_BATCH>) {
+		let accounts: sp_std::vec::Vec<T::AccountId> = (0..n).map(|i| account("keyless", i, 0)).collect();
+		let bounded: frame_support::BoundedVec<_, _> = accounts.clone().try_into().unwrap();
+
+		#[extrinsic_call]
+		_(RawOrigin::Root, bounded);
+
+		assert!(accounts.iter().all(PqKeys::<T>::is_sealed));
+	}
+
+	#[benchmark]
+	fn unseal_accounts(n: Linear<1, MAX_SEAL_BATCH>) {
+		let accounts: sp_std::vec::Vec<T::AccountId> = (0..n).map(|i| account("keyless", i, 0)).collect();
+		for who in &accounts {
+			PqKeys::<T>::seal(who);
+		}
+		let bounded: frame_support::BoundedVec<_, _> = accounts.clone().try_into().unwrap();
+
+		#[extrinsic_call]
+		_(RawOrigin::Root, bounded);
+
+		assert!(!accounts.iter().any(PqKeys::<T>::is_sealed));
 	}
 
 	#[benchmark]

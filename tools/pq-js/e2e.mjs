@@ -82,7 +82,7 @@ check(!wrong.ok, `wrong PQ key rejected (${wrong.error})`);
 
 // 8. Rotate to the key for another path; the old key stops working, the new one works.
 const newKey = derivePqKey('//Ferdie//pq//1', { type: 'sr25519' });
-const rotate = await send(rotatePqKeyTx(api, ferdie.address, newKey), ferdie.address, { signer: pq });
+const rotate = await send(await rotatePqKeyTx(api, ferdie.address, newKey), ferdie.address, { signer: pq });
 check(rotate.ok, `rotate PQ key${rotate.error ? ` (${rotate.error})` : ''}`);
 const old = await send(api.tx.balances.transferKeepAlive(charlie.address, UNIT), ferdie.address, { signer: pq });
 check(!old.ok, `old PQ key rejected after rotation (${old.error})`);

@@ -98,6 +98,11 @@ pub struct Announcement<AccountId, Hash, BlockNumber> {
 /// Whether `delegate` may act for `real` through this pallet (Hippius addition).
 pub trait DelegateCheck<AccountId> {
 	fn can_act_for(delegate: &AccountId, real: &AccountId) -> bool;
+
+	/// Called when `create_pure` makes a pure account (which has no key). Hippius seals it so
+	/// no signature for it is ever accepted. At most one storage read and write (one
+	/// read and one write, added to `create_pure`'s weight).
+	fn on_pure_created(_pure: &AccountId) {}
 }
 
 impl<AccountId> DelegateCheck<AccountId> for () {
@@ -319,7 +324,9 @@ pub mod pallet {
 		///
 		/// Fails if there are insufficient funds to pay for deposit.
 		#[pallet::call_index(4)]
-		#[pallet::weight(T::WeightInfo::create_pure(T::MaxProxies::get()))]
+		// Plus `DelegateCheck::on_pure_created` (Hippius: seals the account, one read and write).
+		#[pallet::weight(T::WeightInfo::create_pure(T::MaxProxies::get())
+			.saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
 		pub fn create_pure(
 			origin: OriginFor<T>,
 			proxy_type: T::ProxyType,
@@ -340,6 +347,7 @@ pub mod pallet {
 			T::Currency::reserve(&who, deposit)?;
 
 			Proxies::<T>::insert(&pure, (bounded_proxies, deposit));
+			T::DelegateCheck::on_pure_created(&pure);
 			Self::deposit_event(Event::PureCreated {
 				pure,
 				who,
