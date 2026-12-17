@@ -29,6 +29,11 @@ pub mod migrations;
 mod fee_free_tests;
 pub mod precompiles;
 pub mod signed_extensions;
+pub mod pq_signature;
+pub mod pq_extrinsic;
+pub mod keyless;
+#[cfg(test)]
+mod pq_tests;
 #[cfg(test)]
 mod fee_tests;
 #[cfg(test)]
@@ -667,7 +672,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92030,
+	spec_version: 92031,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
@@ -1674,6 +1679,13 @@ parameter_types! {
 	pub const StakingUnsignedPriority: TransactionPriority = TransactionPriority::MAX / 2;
 }
 
+/// How long, in blocks, a transaction signed by an offchain worker stays valid. `Signer` takes
+/// the nonce from chain state, which doesn't see the worker's own transactions still in the
+/// pool. Shorter than the shortest report interval (rankings every 100 blocks, metrics and
+/// hardware every 300), so a report from the previous interval has expired before the next is
+/// signed, and can't take its nonce.
+pub const OCW_TX_MORTALITY: u64 = 64;
+
 impl<LocalCall> frame_system::offchain::CreateSignedTransaction<LocalCall> for Runtime
 where
 	RuntimeCall: From<LocalCall>,
@@ -1685,8 +1697,7 @@ where
 		nonce: Nonce,
 	) -> Option<(RuntimeCall, <UncheckedExtrinsic as traits::Extrinsic>::SignaturePayload)> {
 		let tip = 0;
-		// take the biggest period possible.
-		let period = BlockHashCount::get().checked_next_power_of_two().map(|c| c / 2).unwrap_or(2);
+		let period = OCW_TX_MORTALITY;
 		let current_block = System::block_number()
 			.saturated_into::<u64>()
 			// The `System::block_number` is initialized with `n+1`,
@@ -1704,14 +1715,23 @@ where
 			pallet_transaction_payment::ChargeTransactionPayment::<Runtime>::from(tip),
 			frame_metadata_hash_extension::CheckMetadataHash::<Runtime>::new(true),
 		);
-		let raw_payload = SignedPayload::new(call, extra)
-			.map_err(|e| {
-				log::warn!("Unable to create signed payload: {:?}", e);
-			})
-			.ok()?;
-		let signature = raw_payload.using_encoded(|payload| C::sign(payload, public))?;
+		// A PQ-bound account must sign with ML-DSA-65 over the full payload (Phase 5): the node
+		// keeps the account's PQ seed in its offchain storage. Unbound accounts sign as before.
+		let signature = match pallet_pq_keys::Pallet::<Runtime>::ocw_signature(&account, || {
+			pq_extrinsic::UncheckedExtrinsic::pq_signing_payload(&call, &extra).ok()
+		}) {
+			pallet_pq_keys::ocw::OcwSignature::MlDsa65(sig) => pq_signature::ExtrinsicSignature::MlDsa65(sig),
+			pallet_pq_keys::ocw::OcwSignature::CannotSign => return None,
+			pallet_pq_keys::ocw::OcwSignature::Classical => {
+				let raw_payload = SignedPayload::new(call.clone(), extra.clone())
+					.map_err(|e| {
+						log::warn!("Unable to create signed payload: {:?}", e);
+					})
+					.ok()?;
+				raw_payload.using_encoded(|payload| C::sign(payload, public))?.into()
+			},
+		};
 		let address = Indices::unlookup(account);
-		let (call, extra, _) = raw_payload.deconstruct();
 		Some((call, (address, signature, extra)))
 	}
 }
@@ -2333,6 +2353,9 @@ impl InstanceFilter<RuntimeCall> for ProxyType {
 						pallet_account_profile::Call::set_message_public_key { .. }
 					)
 					| RuntimeCall::AccountProfile(pallet_account_profile::Call::set_username { .. })
+					// PQ key management is the account's own (the pallet also refuses it
+					// unless the account signed the extrinsic itself).
+					| RuntimeCall::PqKeys(..)
 			),
 			ProxyType::Governance => matches!(
 				c,
@@ -2371,9 +2394,36 @@ impl pallet_proxy::Config for Runtime {
 	type AnnouncementDepositBase = AnnouncementDepositBase;
 	type AnnouncementDepositFactor = AnnouncementDepositFactor;
 	type ExistentialDeposit = ExistentialDeposit;
+	type DelegateCheck = pq_signature::PqDelegateRule;
 }
 
 // Create the runtime by composing the FRAME pallets that were previously configured.
+parameter_types! {
+	/// Held when an account binds an ML-DSA-65 key (~2 KB of state, kept for good).
+	pub const PqBindDeposit: Balance = UNIT;
+}
+
+impl pallet_pq_keys::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type WeightInfo = pallet_pq_keys::weights::SubstrateWeight<Runtime>;
+	type RuntimeHoldReason = RuntimeHoldReason;
+	type Currency = Balances;
+	type BindDeposit = PqBindDeposit;
+	type AuthorityId = pallet_execution_unit::crypto::TestAuthId;
+	type RootKey = SudoKeyOf;
+}
+
+/// The Sudo key: the account Root acts through.
+pub struct SudoKeyOf;
+impl Get<Option<AccountId>> for SudoKeyOf {
+	fn get() -> Option<AccountId> {
+		// `pallet_sudo::Key` is not public in stable2407; read it by its storage key.
+		use frame_support::traits::PalletInfoAccess;
+		let key = frame_support::storage::storage_prefix(Sudo::name().as_bytes(), b"Key");
+		frame_support::storage::unhashed::get::<AccountId>(&key)
+	}
+}
+
 construct_runtime!(
 	pub enum Runtime {
 		System: frame_system = 1,
@@ -2444,6 +2494,7 @@ construct_runtime!(
 		PalletCalendar: pallet_calendar = 78,
 		ComputeScoring: pallet_compute_scoring = 79,
 		Hippocampus: pallet_hippocampus = 80,
+		PqKeys: pallet_pq_keys = 81,
 	}
 );
 
@@ -2476,7 +2527,7 @@ type Migrations = (
 	migrations::ActivateMinerPaymentBank<Runtime>,
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
 	migrations::SeedArionAdminAccounts<Runtime>,
-	migrations::RekeyQueuedSlashes<Runtime>,
+	pallet_account_profile::migrations::InitUsedChallengeCount<Runtime>,
 );
 
 /// Block type as expected by this runtime.
@@ -2498,8 +2549,7 @@ pub type SignedExtra = (
 	frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
 );
 /// Unchecked extrinsic type as expected by this runtime.
-pub type UncheckedExtrinsic =
-	fp_self_contained::UncheckedExtrinsic<Address, RuntimeCall, Signature, SignedExtra>;
+pub type UncheckedExtrinsic = pq_extrinsic::UncheckedExtrinsic;
 /// Extrinsic type that has already been checked.
 pub type CheckedExtrinsic =
 	fp_self_contained::CheckedExtrinsic<AccountId, RuntimeCall, SignedExtra, H160>;
@@ -2552,7 +2602,13 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
 	) -> Option<Result<(), TransactionValidityError>> {
 		match self {
 			RuntimeCall::Ethereum(call) => {
-				call.pre_dispatch_self_contained(info, dispatch_info, len)
+				let checked = call.pre_dispatch_self_contained(info, dispatch_info, len);
+				if matches!(checked, Some(Ok(()))) {
+					// The source's mapped account has no key: seal it (see `keyless`).
+					let w = keyless::seal_evm_mapped(info);
+					frame_system::Pallet::<Runtime>::register_extra_weight_unchecked(w, dispatch_info.class);
+				}
+				checked
 			},
 			_ => None,
 		}
@@ -3070,6 +3126,7 @@ mod benches {
 		[pallet_marketplace, Marketplace]
 		[pallet_arion, Arion]
 		[pallet_hippocampus, Hippocampus]
+		[pallet_pq_keys, PqKeys]
 	);
 }
 
@@ -3337,7 +3394,7 @@ impl_runtime_apis! {
 		fn extrinsic_filter(
 			xts: Vec<<Block as BlockT>::Extrinsic>,
 		) -> Vec<EthereumTransaction> {
-			xts.into_iter().filter_map(|xt| match xt.0.function {
+			xts.into_iter().filter_map(|xt| match xt.0.0.function {
 				RuntimeCall::Ethereum(transact { transaction }) => Some(transaction),
 				_ => None
 			}).collect::<Vec<EthereumTransaction>>()
@@ -3552,7 +3609,7 @@ impl_runtime_apis! {
 				// Apply the a subset of extrinsics: all the substrate-specific or ethereum
 				// transactions that preceded the requested transaction.
 				for ext in extrinsics.into_iter() {
-					let _ = match &ext.0.function {
+					let _ = match &ext.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => {
 							if transaction == traced_transaction {
 								EvmTracer::new().trace(|| Executive::apply_extrinsic(ext));
@@ -3593,7 +3650,7 @@ impl_runtime_apis! {
 
 				// Apply all extrinsics. Ethereum extrinsics are traced.
 				for ext in extrinsics.into_iter() {
-					match &ext.0.function {
+					match &ext.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => {
 							if known_transactions.contains(&transaction.hash()) {
 								// Each known extrinsic is a new call stack.
@@ -4059,14 +4116,14 @@ impl_runtime_apis! {
 			rpc_primitives_txpool::TxPoolResponse {
 				ready: xts_ready
 					.into_iter()
-					.filter_map(|xt| match xt.0.function {
+					.filter_map(|xt| match xt.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => Some(transaction),
 						_ => None,
 					})
 					.collect(),
 				future: xts_future
 					.into_iter()
-					.filter_map(|xt| match xt.0.function {
+					.filter_map(|xt| match xt.0.0.function {
 						RuntimeCall::Ethereum(transact { transaction }) => Some(transaction),
 						_ => None,
 					})

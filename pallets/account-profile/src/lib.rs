@@ -61,7 +61,14 @@ pub mod pallet {
 	use sp_io::hashing::blake2_256;
 	use sp_std::vec::Vec;
 
+	/// 1: `UsedChallengeCount` added ([`crate::migrations::InitUsedChallengeCount`]).
+	pub const STORAGE_VERSION: StorageVersion = StorageVersion::new(1);
+
+	/// Replay-protection entries kept in `UsedChallenges`; past this, one is evicted per insert.
+	pub const MAX_USED_CHALLENGES: u32 = 1_000;
+
 	#[pallet::pallet]
+	#[pallet::storage_version(STORAGE_VERSION)]
 	#[pallet::without_storage_info]
 	pub struct Pallet<T>(_);
 
@@ -94,6 +101,10 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type UsedChallenges<T: Config> =
 		StorageMap<_, Blake2_128Concat, H256, BlockNumberFor<T>, ValueQuery>;
+
+	/// Number of entries in `UsedChallenges`, so the cap is enforced without iterating it.
+	#[pallet::storage]
+	pub type UsedChallengeCount<T: Config> = StorageValue<_, u32, ValueQuery>;
 
 	/// Maps an AccountId to their Data Public Key
 	#[pallet::storage]
@@ -426,13 +437,8 @@ pub mod pallet {
 			);
 			log::info!("Challenge node ID hash: {:?}", ch.node_id_hash);
 			let ch_hash = Self::blake256(&challenge_bytes);
-			while UsedChallenges::<T>::iter().count() >= 1000 {
-				// Remove the oldest entry
-				let oldest_key = UsedChallenges::<T>::iter().next().map(|(k, _)| k);
-				if let Some(oldest_key) = oldest_key {
-					UsedChallenges::<T>::remove(oldest_key);
-				}
-			}
+			// Checked before any eviction, so a challenge can't be evicted and then replayed in the
+			// same call.
 			ensure!(!UsedChallenges::<T>::contains_key(ch_hash), Error::<T>::ChallengeReused);
 			ensure!(public_key == node_id_bytes, Error::<T>::InvalidSignature);
 			// The stored node id must name the key the signature covers, as raw bytes or hex.
@@ -445,7 +451,7 @@ pub mod pallet {
 			Self::verify_ed25519(&challenge_bytes, &signature, &public_key)?;
 
 			// Mark challenge used (replay protection)
-			UsedChallenges::<T>::insert(ch_hash, ch.expires_at);
+			Self::record_used_challenge(ch_hash, ch.expires_at);
 
 			// Create or update the account profile
 			let profile = AccountProfile { node_id, encryption_key };
@@ -505,6 +511,20 @@ pub mod pallet {
 				Error::<T>::InvalidNodeIdLength
 			);
 			Ok(())
+		}
+
+		/// Records a used challenge. At [`MAX_USED_CHALLENGES`], evicts one entry first: the
+		/// first in storage order (hashed, so effectively arbitrary), as before, but with one
+		/// key read instead of counting the whole map on every call.
+		pub fn record_used_challenge(hash: H256, expires_at: BlockNumberFor<T>) {
+			if UsedChallengeCount::<T>::get() >= MAX_USED_CHALLENGES {
+				if let Some(evicted) = UsedChallenges::<T>::iter_keys().next() {
+					UsedChallenges::<T>::remove(evicted);
+					UsedChallengeCount::<T>::mutate(|n| *n = n.saturating_sub(1));
+				}
+			}
+			UsedChallenges::<T>::insert(hash, expires_at);
+			UsedChallengeCount::<T>::mutate(|n| *n = n.saturating_add(1));
 		}
 
 		// Utility function to check if a byte vector is valid hex
@@ -588,7 +608,11 @@ pub mod pallet {
 		/// a filtered or delayed proxy does not.
 		fn is_unrestricted_proxy(real: &T::AccountId, delegate: &T::AccountId) -> bool {
 			use pallet_registration::ProxyTypeCompat;
-			pallet_proxy::Pallet::<T>::proxies(real).0.iter().any(|d| {
+			// The delegate rule (`pallet_proxy::DelegateCheck`) applies here too: a PQ-bound
+			// validator's classical delegate must not act for it.
+			<<T as pallet_proxy::Config>::DelegateCheck as pallet_proxy::DelegateCheck<T::AccountId>>::can_act_for(
+				delegate, real,
+			) && pallet_proxy::Pallet::<T>::proxies(real).0.iter().any(|d| {
 				&d.delegate == delegate && d.proxy_type.is_any() && d.delay == Default::default()
 			})
 		}
@@ -654,4 +678,48 @@ pub mod pallet {
 			Ok(())
 		}
 	}
+}
+
+pub mod migrations {
+	//! Storage migrations for pallet-account-profile.
+
+	use super::pallet::{Config, Pallet, UsedChallengeCount, UsedChallenges};
+	use frame_support::{
+		migrations::VersionedMigration,
+		traits::{Get, UncheckedOnRuntimeUpgrade},
+		weights::Weight,
+	};
+	#[cfg(feature = "try-runtime")]
+	use sp_std::vec::Vec;
+
+	pub struct InitUsedChallengeCountInner<T>(core::marker::PhantomData<T>);
+
+	impl<T: Config> UncheckedOnRuntimeUpgrade for InitUsedChallengeCountInner<T> {
+		/// Counts the existing entries once (at most ~1,000: the old code kept the map at that
+		/// size). Mainnet had none on 2026-12-11.
+		fn on_runtime_upgrade() -> Weight {
+			let n = UsedChallenges::<T>::iter_keys().count() as u32;
+			UsedChallengeCount::<T>::put(n);
+			log::info!(target: "account-profile", "UsedChallengeCount initialised to {n}");
+			T::DbWeight::get().reads_writes(n as u64 + 1, 1)
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn post_upgrade(_: Vec<u8>) -> Result<(), frame_support::sp_runtime::TryRuntimeError> {
+			frame_support::ensure!(
+				UsedChallengeCount::<T>::get() as usize == UsedChallenges::<T>::iter_keys().count(),
+				"UsedChallengeCount does not match UsedChallenges"
+			);
+			Ok(())
+		}
+	}
+
+	/// v0 -> v1: initialise `UsedChallengeCount`.
+	pub type InitUsedChallengeCount<T> = VersionedMigration<
+		0,
+		1,
+		InitUsedChallengeCountInner<T>,
+		Pallet<T>,
+		<T as frame_system::Config>::DbWeight,
+	>;
 }

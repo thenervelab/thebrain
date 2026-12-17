@@ -288,6 +288,7 @@ pub struct RunFullParams {
 	pub rpc_config: RpcConfig,
 	pub debug_output: Option<std::path::PathBuf>,
 	pub auto_insert_keys: bool,
+	pub pq_auto_bind: bool,
 	pub bandwidth_mbps: Option<f32>,
 	pub storage_bytes: Option<f32>,
 	pub uptime: Option<f32>,
@@ -303,6 +304,7 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 		rpc_config,
 		debug_output: _,
 		auto_insert_keys,
+		pq_auto_bind,
 		bandwidth_mbps,
 		storage_bytes,
 		uptime,
@@ -430,6 +432,18 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 	let prometheus_registry = config.prometheus_registry().cloned();
 
 	if config.offchain_worker.enabled {
+		// PQ keys for offchain workers (Phase 5): derived from the keystore's `hips` entries.
+		// The first sync runs before the offchain workers start, so they never see stale state.
+		if let (sc_service::config::KeystoreConfig::Path { path, password }, Some(db)) =
+			(&config.keystore, backend.offchain_storage())
+		{
+			task_manager.spawn_handle().spawn(
+				"pq-ocw-keys",
+				None,
+				crate::pq_keys::start(path.clone(), password.clone(), db, pq_auto_bind),
+			);
+		}
+
 		task_manager.spawn_handle().spawn(
 			"offchain-workers-runner",
 			"offchain-work",

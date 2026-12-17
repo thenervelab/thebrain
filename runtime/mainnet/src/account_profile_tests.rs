@@ -252,9 +252,20 @@ fn only_an_unrestricted_immediate_proxy_acts_for_a_trusted_validator() {
 		let theirs = acc(31);
 		add_proxy(&other, &theirs, ProxyType::Any, 0);
 		assert_noop!(
-			Profile::set_message_public_key(signed(&theirs), user, b"cd".to_vec()),
+			Profile::set_message_public_key(signed(&theirs), user.clone(), b"cd".to_vec()),
 			Error::<Runtime>::NotAuthorized
 		);
+
+		// Once the validator binds a PQ key, its classical proxy can't act for it (#96's
+		// delegate rule), until the proxy binds one too.
+		let pk = |b: u8| pallet_pq_keys::PqPublicKey::try_from(vec![b; 1952]).unwrap();
+		pallet_pq_keys::PqKeyOf::<Runtime>::insert(&v, pk(1));
+		assert_noop!(
+			Profile::set_data_public_key(signed(&any), user.clone(), b"ef".to_vec()),
+			Error::<Runtime>::NotAuthorized
+		);
+		pallet_pq_keys::PqKeyOf::<Runtime>::insert(&any, pk(2));
+		assert_ok!(Profile::set_data_public_key(signed(&any), user, b"ef".to_vec()));
 	});
 }
 
@@ -420,4 +431,48 @@ fn only_an_unrestricted_immediate_proxy_of_a_trusted_validator_writes_items_for_
 		register(&other, NodeType::Validator);
 		assert_eq!(fee(&other), Pays::Yes);
 	});
+}
+
+mod used_challenges {
+	use super::*;
+	use frame_support::traits::{GetStorageVersion, OnRuntimeUpgrade, StorageVersion};
+	use pallet_account_profile::{
+		migrations::InitUsedChallengeCount, UsedChallengeCount, UsedChallenges, MAX_USED_CHALLENGES,
+	};
+
+	fn h(i: u32) -> H256 {
+		H256::from_low_u64_be(i as u64 + 1)
+	}
+
+	#[test]
+	fn used_challenges_are_counted_and_capped() {
+		ext().execute_with(|| {
+			for i in 0..MAX_USED_CHALLENGES + 5 {
+				AccountProfile::record_used_challenge(h(i), 100);
+			}
+			assert_eq!(UsedChallengeCount::<Runtime>::get(), MAX_USED_CHALLENGES);
+			assert_eq!(UsedChallenges::<Runtime>::iter_keys().count() as u32, MAX_USED_CHALLENGES);
+			// The newest challenge is always kept.
+			assert!(UsedChallenges::<Runtime>::contains_key(h(MAX_USED_CHALLENGES + 4)));
+		});
+	}
+
+	#[test]
+	fn migration_initialises_the_count_once() {
+		ext().execute_with(|| {
+			StorageVersion::new(0).put::<AccountProfile>();
+			for i in 0..7 {
+				UsedChallenges::<Runtime>::insert(h(i), 100u64);
+			}
+			InitUsedChallengeCount::<Runtime>::on_runtime_upgrade();
+			assert_eq!(UsedChallengeCount::<Runtime>::get(), 7);
+			assert_eq!(AccountProfile::on_chain_storage_version(), 1);
+			assert_eq!(AccountProfile::on_chain_storage_version(), AccountProfile::in_code_storage_version());
+
+			// Already at v1: a second run does nothing.
+			UsedChallenges::<Runtime>::insert(h(99), 100u64);
+			InitUsedChallengeCount::<Runtime>::on_runtime_upgrade();
+			assert_eq!(UsedChallengeCount::<Runtime>::get(), 7);
+		});
+	}
 }
