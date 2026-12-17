@@ -99,7 +99,10 @@ impl pallet_evm::Config for Runtime {
 	type WeightPerGas = WeightPerGas;
 	type BlockHashMapping = pallet_ethereum::EthereumBlockHashMapping<Self>;
 	type CallOrigin = pallet_evm::EnsureAddressRoot<AccountId>;
-	type WithdrawOrigin = pallet_evm::EnsureAddressTruncated;
+	// `withdraw` is off for good. EnsureAddressTruncated let any account whose first 20 bytes
+	// equal an H160 take that address's balance, which isn't tied to holding its key. EVM funds
+	// leave through an EVM transfer instead.
+	type WithdrawOrigin = pallet_evm::EnsureAddressNever<AccountId>;
 	type AddressMapping = HashedAddressMapping<BlakeTwo256>;
 	type Currency = Balances;
 	type RuntimeEvent = RuntimeEvent;

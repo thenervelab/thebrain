@@ -232,3 +232,17 @@ fn priced_precompiles_are_wired_at_their_addresses() {
 		));
 	});
 }
+
+/// `EVM::withdraw` is refused for every caller.
+#[test]
+fn evm_withdraw_is_refused() {
+	ext().execute_with(|| {
+		let who = AccountId::from([7u8; 32]);
+		// The H160 that EnsureAddressTruncated would have matched for `who`.
+		let address = sp_core::H160::from_slice(&<AccountId as AsRef<[u8]>>::as_ref(&who)[0..20]);
+		assert_eq!(
+			pallet_evm::Pallet::<Runtime>::withdraw(RuntimeOrigin::signed(who), address, 1),
+			Err(sp_runtime::DispatchError::BadOrigin.into())
+		);
+	});
+}
