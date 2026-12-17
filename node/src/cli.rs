@@ -46,6 +46,12 @@ pub struct Cli {
 	#[arg(short, long)]
 	pub auto_insert_keys: bool,
 
+	/// Bind the post-quantum key of every unbound `hips` keystore account automatically (holds
+	/// the 1 UNIT bind deposit; there is no unbind). Without it, the node still signs with the PQ
+	/// key once an account is bound some other way.
+	#[arg(long)]
+	pub pq_auto_bind: bool,
+
 	/// Choose sealing method.
 	#[cfg(feature = "manual-seal")]
 	#[arg(long, value_enum, ignore_case = true)]
