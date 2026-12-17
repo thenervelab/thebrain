@@ -319,6 +319,7 @@ pub fn run() -> sc_cli::Result<()> {
 					eth_config: cli.eth,
 					debug_output: cli.output_path,
 					auto_insert_keys: cli.auto_insert_keys,
+					pq_auto_bind: cli.pq_auto_bind,
 					#[cfg(feature = "manual-seal")]
 					sealing: cli.sealing,
 					bandwidth_mbps: cli.bandwidth_mbps,
