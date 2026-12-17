@@ -323,13 +323,32 @@ impl frame_support::traits::Get<u128> for AlphaTokenPriceUsd {
 // this tree vendors it. The runtime name MUST stay exactly `ComputeScoring`:
 // `hippius-compute/binaries/ticket-validator` reads storage by
 // twox_128("ComputeScoring"), so renaming it silently breaks every reader.
+/// Compute-scoring admin/audit authority set, read from `pallet_utils::ComputeScoringAuthorities`
+/// so root can rotate it via `Utils::set_compute_scoring_authorities` without a runtime upgrade.
+/// `migrations::SeedComputeScoringAuthorities` seeds it with the account previously hardcoded here.
 pub struct ComputeScoringAuthorityMembers;
 impl frame_support::traits::SortedMembers<AccountId> for ComputeScoringAuthorityMembers {
 	fn sorted_members() -> Vec<AccountId> {
-		let account =
-			AccountId32::from_ss58check("5CP9wzk9G3kMdJmNyAsWGWVWDQE7Goe1dUvKtMv51EoXs563")
-				.expect("Invalid SS58 address");
-		vec![account]
+		// Benchmarks run on a bare genesis; give `EnsureSignedBy::try_successful_origin` a member.
+		#[cfg(feature = "runtime-benchmarks")]
+		if pallet_utils::ComputeScoringAuthorities::<Runtime>::get().is_empty() {
+			Self::add(&migrations::LEGACY_COMPUTE_SCORING_AUTHORITY.into());
+		}
+		// Stored sorted + deduplicated by `pallet_utils::Pallet::normalize_authorities`.
+		pallet_utils::ComputeScoringAuthorities::<Runtime>::get().into_inner()
+	}
+
+	fn contains(who: &AccountId) -> bool {
+		pallet_utils::ComputeScoringAuthorities::<Runtime>::get().binary_search(who).is_ok()
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn add(who: &AccountId) {
+		let mut set = pallet_utils::ComputeScoringAuthorities::<Runtime>::get().into_inner();
+		set.push(who.clone());
+		if let Ok(set) = pallet_utils::Pallet::<Runtime>::normalize_authorities(set) {
+			pallet_utils::ComputeScoringAuthorities::<Runtime>::put(set);
+		}
 	}
 }
 
@@ -2462,6 +2481,7 @@ type Migrations = (
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
 	migrations::SeedArionAdminAccounts<Runtime>,
 	migrations::RekeyQueuedSlashes<Runtime>,
+	migrations::SeedComputeScoringAuthorities<Runtime>,
 );
 
 /// Block type as expected by this runtime.
