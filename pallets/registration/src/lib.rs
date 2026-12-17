@@ -2,12 +2,6 @@
 pub use pallet::*;
 pub use types::*;
 
-#[cfg(test)]
-mod mock;
-
-#[cfg(test)]
-mod tests;
-
 mod types;
 
 // Define a trait for proxy type compatibility

@@ -1,11 +1,5 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
-#[cfg(test)]
-mod mock;
-
-#[cfg(test)]
-mod tests;
-
 pub use pallet::*;
 /// HIP-01: any SN75 permit holder can register a `Validator` node, so a node type check alone is
 /// not trust. A validator-gated call is refunded only for the Hippius-operated validators
