@@ -31,6 +31,7 @@ pub mod precompiles;
 pub mod signed_extensions;
 pub mod pq_signature;
 pub mod pq_extrinsic;
+pub mod keyless;
 #[cfg(test)]
 mod pq_tests;
 #[cfg(test)]
@@ -2588,7 +2589,13 @@ impl fp_self_contained::SelfContainedCall for RuntimeCall {
 	) -> Option<Result<(), TransactionValidityError>> {
 		match self {
 			RuntimeCall::Ethereum(call) => {
-				call.pre_dispatch_self_contained(info, dispatch_info, len)
+				let checked = call.pre_dispatch_self_contained(info, dispatch_info, len);
+				if matches!(checked, Some(Ok(()))) {
+					// The source's mapped account has no key: seal it (see `keyless`).
+					let w = keyless::seal_evm_mapped(info);
+					frame_system::Pallet::<Runtime>::register_extra_weight_unchecked(w, dispatch_info.class);
+				}
+				checked
 			},
 			_ => None,
 		}

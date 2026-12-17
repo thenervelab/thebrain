@@ -55,7 +55,14 @@ impl<T: frame_system::Config + Send + Sync> CheckSender<T> {
 	}
 }
 
-impl<T: frame_system::Config + pallet_pq_keys::Config + Send + Sync> SignedExtension for CheckSender<T>
+/// Runtime hook for [`CheckSender`]: seals the keyless accounts a signed extrinsic acts
+/// through (see `pallet_pq_keys::Sealed` and `crate::keyless`). Returns the weight it used.
+pub trait SealKeyless<AccountId, Call> {
+	fn seal_keyless(who: &AccountId, call: &Call) -> frame_support::weights::Weight;
+}
+
+impl<T: frame_system::Config + pallet_pq_keys::Config + SealKeyless<T::AccountId, T::RuntimeCall> + Send + Sync>
+	SignedExtension for CheckSender<T>
 where
 	T::RuntimeCall: Dispatchable<Info = DispatchInfo, PostInfo = frame_support::dispatch::PostDispatchInfo>,
 {
@@ -94,6 +101,10 @@ where
 			}
 			frame_system::Pallet::<T>::register_extra_weight_unchecked(verify, info.class);
 		}
+		// Bounded (`keyless::MAX_SEALS_PER_EXTRINSIC` reads and writes), so not checked against
+		// the block limit.
+		let sealing = T::seal_keyless(who, call);
+		frame_system::Pallet::<T>::register_extra_weight_unchecked(sealing, info.class);
 		pallet_pq_keys::ExtrinsicSigner::<T>::put(who);
 		Ok(())
 	}

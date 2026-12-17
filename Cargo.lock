@@ -8370,9 +8370,12 @@ dependencies = [
  "frame-system",
  "hex",
  "log",
+ "parity-bip39",
  "parity-scale-codec",
+ "pbkdf2",
  "scale-info",
  "serde_json",
+ "sha2 0.10.8",
  "sp-core 34.0.0 (git+https://github.com/paritytech/polkadot-sdk?branch=stable2407)",
  "sp-io 38.0.1",
  "sp-keystore 0.40.0 (git+https://github.com/paritytech/polkadot-sdk?branch=stable2407)",
@@ -8918,6 +8921,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
 dependencies = [
  "digest 0.10.7",
+ "hmac 0.12.1",
  "password-hash",
 ]
 
