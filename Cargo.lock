@@ -10265,6 +10265,7 @@ dependencies = [
  "rpc-primitives-node-metrics",
  "sc-client-api",
  "sc-network",
+ "sc-rpc-api",
  "sc-utils",
  "sp-api",
  "sp-block-builder",
