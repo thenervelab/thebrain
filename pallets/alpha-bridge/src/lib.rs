@@ -607,7 +607,7 @@ pub mod pallet {
 				Self::deposit_event(Event::DepositAttested { id: request_id, guardian });
 
 				// Check if threshold reached
-				if deposit.votes.len() >= ApproveThreshold::<T>::get() as usize {
+				if Self::threshold_reached(deposit.votes.len()) {
 					Self::finalize_deposit(request_id, deposit)?;
 				} else {
 					Deposits::<T>::insert(request_id, deposit);
@@ -630,7 +630,7 @@ pub mod pallet {
 				Self::deposit_event(Event::DepositAttested { id: request_id, guardian });
 
 				// Check if threshold reached immediately (single guardian setup)
-				if deposit.votes.len() >= ApproveThreshold::<T>::get() as usize {
+				if Self::threshold_reached(deposit.votes.len()) {
 					Self::finalize_deposit(request_id, deposit)?;
 				} else {
 					Deposits::<T>::insert(request_id, deposit);
@@ -716,10 +716,11 @@ pub mod pallet {
 
 		/// Guardian proposes a staking reward transfer to be distributed to stakers
 		/// Requires 2+ guardian approvals before rewards are minted to the staking pot
-		/// Caller must be guardian and whitelisted to propose staking reward transfers
+		/// Caller must be in `RewardBridgeWhitelist` to propose staking reward transfers (the
+		/// guardian check was dropped on purpose; whitelist and guardians are separate roles)
 		///
 		/// # Arguments
-		/// * `origin` - Must be signed by a guardian and whitelisted
+		/// * `origin` - Must be signed by a `RewardBridgeWhitelist` account
 		/// * `amount` - Amount of hAlpha to mint to the staking pot (in halphaRao)
 		#[pallet::call_index(13)]
 		// TODO: benchmark; attest_deposit underestimates this call (adds hashing + finalize)
@@ -756,7 +757,7 @@ pub mod pallet {
 
 			Self::deposit_event(Event::StakingRewardTransferAttested { id: request_id, guardian });
 
-			if staking_reward_transfer.votes.len() >= ApproveThreshold::<T>::get() as usize {
+			if Self::threshold_reached(staking_reward_transfer.votes.len()) {
 				Self::finalize_staking_reward_transfer(request_id, staking_reward_transfer)?;
 			} else {
 				StakingRewardTransfers::<T>::insert(request_id, staking_reward_transfer);
@@ -767,13 +768,13 @@ pub mod pallet {
 
 		/// Guardian votes to approve a pending staking reward transfer
 		/// Once threshold is reached, rewards are automatically minted to the staking pot
-		/// Caller must be guardian and whitelisted to attest staking reward transfers
+		/// Caller must be in `RewardBridgeWhitelist` to attest staking reward transfers
 		///
 		/// Note: If finalization fails (e.g., global cap exceeded), the entire extrinsic rolls back
 		/// including the vote. The last attester must retry after conditions are met.
 		///
 		/// # Arguments
-		/// * `origin` - Must be signed by a guardian and whitelisted
+		/// * `origin` - Must be signed by a `RewardBridgeWhitelist` account
 		/// * `staking_reward_transfer_id` - The staking reward transfer request ID to approve
 		#[pallet::call_index(14)]
 		// TODO: benchmark; reusing attest_deposit weight (same shape: vote + maybe finalize)
@@ -806,7 +807,7 @@ pub mod pallet {
 				guardian,
 			});
 
-			if staking_reward_transfer.votes.len() >= ApproveThreshold::<T>::get() as usize {
+			if Self::threshold_reached(staking_reward_transfer.votes.len()) {
 				Self::finalize_staking_reward_transfer(
 					staking_reward_transfer_id,
 					staking_reward_transfer,
@@ -1234,6 +1235,13 @@ pub mod pallet {
 		}
 
 		/// Ensure the caller is a guardian
+		/// Whether `votes` approvals finalize a request. An unset threshold (0, the storage
+		/// default before root configures guardians) never finalizes anything.
+		pub fn threshold_reached(votes: usize) -> bool {
+			let threshold = ApproveThreshold::<T>::get() as usize;
+			threshold > 0 && votes >= threshold
+		}
+
 		pub fn ensure_guardian(account: &T::AccountId) -> DispatchResult {
 			ensure!(Guardians::<T>::get().contains(account), Error::<T>::NotGuardian);
 			Ok(())
