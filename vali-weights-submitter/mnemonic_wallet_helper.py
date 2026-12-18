@@ -98,14 +98,15 @@ if __name__ == "__main__":
         elif sys.argv[1] == "template":
             generate_config_template()
         elif sys.argv[1] == "create":
-            if len(sys.argv) > 2:
-                mnemonic = sys.argv[2]
-                path = sys.argv[3] if len(sys.argv) > 3 else None
-                create_wallet_from_mnemonic(mnemonic, path)
-            else:
-                print("Usage: python mnemonic_wallet_helper.py create 'your mnemonic phrase' [path]")
+            # Read the mnemonic from the environment or a hidden prompt, never from argv
+            # (argv shows up in shell history and process listings).
+            import getpass
+            import os
+            mnemonic = os.environ.get("BITTENSOR_MNEMONIC") or getpass.getpass("Mnemonic: ")
+            path = sys.argv[2] if len(sys.argv) > 2 else None
+            create_wallet_from_mnemonic(mnemonic.strip(), path)
     else:
         print("Usage:")
         print("  python mnemonic_wallet_helper.py test          # Test current config")
         print("  python mnemonic_wallet_helper.py template      # Show config template")
-        print("  python mnemonic_wallet_helper.py create 'mnemonic' [path]  # Create wallet")
+        print("  python mnemonic_wallet_helper.py create [path]             # Create wallet (mnemonic from BITTENSOR_MNEMONIC or a prompt)")

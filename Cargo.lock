@@ -3984,6 +3984,7 @@ dependencies = [
 name = "hippius-mainnet-runtime"
 version = "2.0.0"
 dependencies = [
+ "ethereum",
  "evm-tracer",
  "fixed",
  "fp-evm",
@@ -10264,6 +10265,7 @@ dependencies = [
  "rpc-primitives-node-metrics",
  "sc-client-api",
  "sc-network",
+ "sc-rpc-api",
  "sc-utils",
  "sp-api",
  "sp-block-builder",

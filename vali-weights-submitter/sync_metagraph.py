@@ -18,10 +18,9 @@ os.environ['SSL_CERT_DIR'] = certifi.where()
 def create_ssl_context():
     """Create a custom SSL context with proper certificate handling"""
     try:
-        context = ssl.create_default_context(cafile=certifi.where())
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-        return context
+        # Verify certificates and hostnames: this script submits what it reads, so a
+        # spoofed endpoint must not be accepted.
+        return ssl.create_default_context(cafile=certifi.where())
     except Exception as e:
         # Can't use logger here yet, so just return None
         return None
@@ -33,15 +32,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Additional SSL fixes for stubborn SSL issues
-try:
-    ssl._create_default_https_context = ssl._create_unverified_context
-    # Also disable SSL verification for urllib3 and requests
-    import urllib3
-    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-    logger.info("SSL verification disabled as fallback")
-except Exception as e:
-    pass  # Ignore if this fails
 
 
 U16_MAX = 65535
@@ -129,15 +119,10 @@ class StorageMonitor:
             except Exception as e:
                 logger.error(f"Connection error: {e}")
                 if "SSL" in str(e) or "ssl" in str(e):
-                    logger.error("SSL-related error detected. This might be a certificate issue.")
-                    logger.info("Trying to refresh SSL context...")
-                    # Force SSL context refresh
-                    try:
-                        import ssl
-                        ssl._create_default_https_context = ssl._create_unverified_context
-                        logger.info("SSL context set to unverified mode")
-                    except Exception as ssl_e:
-                        logger.warning(f"Could not set unverified SSL context: {ssl_e}")
+                    logger.error(
+                        "SSL-related error detected. Check the endpoint's certificate and the "
+                        "local CA bundle (certifi); verification stays on."
+                    )
                 
                 logger.info("⏳ Retrying connection in 10s...")
                 # Use time.sleep instead of asyncio.sleep for synchronous context
