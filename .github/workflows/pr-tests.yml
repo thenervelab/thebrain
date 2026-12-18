@@ -45,6 +45,8 @@ jobs:
       - name: Check all test targets compile
         env:
           SKIP_WASM_BUILD: 1
+          # librocksdb-sys 0.11 (RocksDB 8.1) misses `#include <cstdint>`, which GCC 13+ requires.
+          CXXFLAGS: -include cstdint
         run: >
           cargo check --workspace --all-targets
           --exclude evm-tracer --exclude ipfs-pallet --exclude pallet-compute --exclude pallet-ip
@@ -55,6 +57,8 @@ jobs:
       - name: Run workspace tests
         env:
           SKIP_WASM_BUILD: 1
+          # librocksdb-sys 0.11 (RocksDB 8.1) misses `#include <cstdint>`, which GCC 13+ requires.
+          CXXFLAGS: -include cstdint
         run: >
           cargo test --workspace
           --exclude hippius-mainnet-runtime
