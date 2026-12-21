@@ -326,20 +326,29 @@ impl frame_support::traits::Get<u128> for AlphaTokenPriceUsd {
 /// Compute-scoring admin/audit authority set, read from `pallet_utils::ComputeScoringAuthorities`
 /// so root can rotate it via `Utils::set_compute_scoring_authorities` without a runtime upgrade.
 /// `migrations::SeedComputeScoringAuthorities` seeds it with the account previously hardcoded here.
+///
+/// While the set has never been written (a chain built from genesis, before root sets it) the
+/// legacy account stands in, as it did when it was hardcoded. Root can't store an empty set, so
+/// once seeded or set this fallback never applies again.
 pub struct ComputeScoringAuthorityMembers;
+impl ComputeScoringAuthorityMembers {
+	fn current() -> Vec<AccountId> {
+		// Stored sorted + deduplicated by `pallet_utils::Pallet::normalize_authorities`.
+		let set = pallet_utils::ComputeScoringAuthorities::<Runtime>::get().into_inner();
+		if set.is_empty() {
+			sp_std::vec![migrations::LEGACY_COMPUTE_SCORING_AUTHORITY.into()]
+		} else {
+			set
+		}
+	}
+}
 impl frame_support::traits::SortedMembers<AccountId> for ComputeScoringAuthorityMembers {
 	fn sorted_members() -> Vec<AccountId> {
-		// Benchmarks run on a bare genesis; give `EnsureSignedBy::try_successful_origin` a member.
-		#[cfg(feature = "runtime-benchmarks")]
-		if pallet_utils::ComputeScoringAuthorities::<Runtime>::get().is_empty() {
-			Self::add(&migrations::LEGACY_COMPUTE_SCORING_AUTHORITY.into());
-		}
-		// Stored sorted + deduplicated by `pallet_utils::Pallet::normalize_authorities`.
-		pallet_utils::ComputeScoringAuthorities::<Runtime>::get().into_inner()
+		Self::current()
 	}
 
 	fn contains(who: &AccountId) -> bool {
-		pallet_utils::ComputeScoringAuthorities::<Runtime>::get().binary_search(who).is_ok()
+		Self::current().binary_search(who).is_ok()
 	}
 
 	#[cfg(feature = "runtime-benchmarks")]

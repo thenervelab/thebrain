@@ -714,8 +714,10 @@ pub mod pallet {
 
 		// ============ Staking Reward Transfer Actions ============
 
-		/// Guardian proposes a staking reward transfer to be distributed to stakers
-		/// Requires 2+ guardian approvals before rewards are minted to the staking pot
+		/// A whitelisted account proposes a staking reward transfer to be distributed to stakers.
+		/// It is minted to the staking pot once `ApproveThreshold` whitelisted accounts approve it.
+		/// That threshold is checked only against the guardian count, so keep the whitelist at
+		/// least that large and the threshold above 1.
 		/// Caller must be in `RewardBridgeWhitelist` to propose staking reward transfers (the
 		/// guardian check was dropped on purpose; whitelist and guardians are separate roles)
 		///
