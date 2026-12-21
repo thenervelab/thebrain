@@ -26,7 +26,7 @@ def create_wallet_from_mnemonic(mnemonic, path=None):
         print(f"✓ Wallet created successfully!")
         print(f"Hotkey SS58 address: {wallet.hotkey.ss58_address}")
         if path:
-            print(f"Note: derivation path {path!r} is ignored; the key is derived without a path")
+            print("Note: the derivation path argument is ignored; the key is derived without a path")
 
         return wallet
         
@@ -102,8 +102,13 @@ if __name__ == "__main__":
             # (argv shows up in shell history and process listings).
             import getpass
             import os
-            mnemonic = os.environ.get("BITTENSOR_MNEMONIC") or getpass.getpass("Mnemonic: ")
             path = sys.argv[2] if len(sys.argv) > 2 else None
+            if len(sys.argv) > 3 or (path and len(path.split()) > 1):
+                # Old usage passed the mnemonic here. Don't echo it; it is already in shell history.
+                print("Error: the mnemonic is no longer taken on the command line. Set BITTENSOR_MNEMONIC "
+                      "or enter it at the prompt, and clear it from your shell history.")
+                sys.exit(2)
+            mnemonic = os.environ.get("BITTENSOR_MNEMONIC") or getpass.getpass("Mnemonic: ")
             create_wallet_from_mnemonic(mnemonic.strip(), path)
     else:
         print("Usage:")

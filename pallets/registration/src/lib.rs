@@ -586,18 +586,24 @@ pub mod pallet {
 			// Check if the owner already has a registered node
 			ensure!(!Self::is_owner_node_registered(&owner), Error::<T>::OwnerAlreadyRegistered);
 
+			// The same peer may be keyed by its raw bytes or its base58 string: the cooldown and
+			// the one-registration-per-node rule apply to the peer, so check both keys.
+			let peer_forms = [node_id_hex.clone(), Self::base58(&node_id_hex)];
+
 			// Check cooldown period
 			let current_block = <frame_system::Pallet<T>>::block_number();
-			let last_deregistered = NodeLastDeregisteredAt::<T>::get(&node_id);
 			let cooldown_period = T::NodeCooldownPeriod::get();
-			ensure!(
-				current_block >= last_deregistered + cooldown_period,
-				Error::<T>::NodeCooldownPeriodNotExpired
-			);
+			for form in peer_forms.iter() {
+				let last_deregistered = NodeLastDeregisteredAt::<T>::get(form);
+				ensure!(
+					current_block >= last_deregistered + cooldown_period,
+					Error::<T>::NodeCooldownPeriodNotExpired
+				);
+			}
 
 			// Check if the node is already registered
 			ensure!(
-				!ColdkeyNodeRegistrationV2::<T>::contains_key(&node_id),
+				!peer_forms.iter().any(|form| ColdkeyNodeRegistrationV2::<T>::contains_key(form)),
 				Error::<T>::NodeAlreadyRegistered
 			);
 

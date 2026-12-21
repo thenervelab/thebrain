@@ -83,6 +83,47 @@ fn the_proven_peer_id_in_either_form_passes_the_check() {
 	});
 }
 
+fn node_peer() -> Vec<u8> {
+	peer_id(ed25519::Pair::from_seed(&[9; 32]).public().as_ref())
+}
+
+#[test]
+fn a_peer_registered_in_one_form_cannot_register_again_in_the_other() {
+	for (stored, submitted) in [(node_peer(), bs58(&node_peer())), (bs58(&node_peer()), node_peer())] {
+		new_test_ext().execute_with(|| {
+			pallet_registration::ColdkeyNodeRegistrationV2::<Runtime>::insert(
+				&stored,
+				Some(pallet_registration::ColdkeyNodeInfoLite {
+					node_id: stored.clone(),
+					node_type: NodeType::StorageMiner,
+					status: pallet_registration::Status::Online,
+					registered_at: 1u64,
+					owner: AccountId32::new([6; 32]),
+				}),
+			);
+			let submitted = submitted.clone();
+			assert_noop!(
+				register(move |_| submitted.clone()),
+				pallet_registration::Error::<Runtime>::NodeAlreadyRegistered
+			);
+		});
+	}
+}
+
+#[test]
+fn the_cooldown_applies_to_the_peer_whichever_form_it_was_deregistered_under() {
+	for (stored, submitted) in [(node_peer(), bs58(&node_peer())), (bs58(&node_peer()), node_peer())] {
+		new_test_ext().execute_with(|| {
+			pallet_registration::NodeLastDeregisteredAt::<Runtime>::insert(&stored, 1_000u64);
+			let submitted = submitted.clone();
+			assert_noop!(
+				register(move |_| submitted.clone()),
+				pallet_registration::Error::<Runtime>::NodeCooldownPeriodNotExpired
+			);
+		});
+	}
+}
+
 fn bs58(input: &[u8]) -> Vec<u8> {
 	// Independent reference: big-integer division, most significant digit first.
 	const A: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
