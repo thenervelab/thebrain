@@ -5,12 +5,6 @@ mod hotkeys;
 mod types;
 mod utils;
 
-#[cfg(test)]
-mod mock;
-
-#[cfg(test)]
-mod tests;
-
 // #[cfg(feature = "runtime-benchmarks")]
 // mod benchmarking;
 

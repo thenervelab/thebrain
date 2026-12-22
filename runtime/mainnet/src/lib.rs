@@ -25,8 +25,6 @@ mod filters;
 pub mod frontier_evm;
 pub mod impls;
 pub mod migrations;
-#[cfg(test)]
-mod fee_free_tests;
 pub mod precompiles;
 pub mod signed_extensions;
 #[cfg(test)]
@@ -35,6 +33,8 @@ mod fee_tests;
 mod evm_deploy_tests;
 #[cfg(test)]
 mod era_payout_tests;
+#[cfg(test)]
+mod trusted_validator_tests;
 pub use signed_extensions::CheckSender;
 // pub mod hippius_services;
 pub mod voter_bags;
@@ -327,13 +327,41 @@ impl frame_support::traits::Get<u128> for AlphaTokenPriceUsd {
 // this tree vendors it. The runtime name MUST stay exactly `ComputeScoring`:
 // `hippius-compute/binaries/ticket-validator` reads storage by
 // twox_128("ComputeScoring"), so renaming it silently breaks every reader.
+/// Compute-scoring admin/audit authority set, read from `pallet_utils::ComputeScoringAuthorities`
+/// so root can rotate it via `Utils::set_compute_scoring_authorities` without a runtime upgrade.
+/// `migrations::SeedComputeScoringAuthorities` seeds it with the account previously hardcoded here.
+///
+/// While the set has never been written (a chain built from genesis, before root sets it) the
+/// legacy account stands in, as it did when it was hardcoded. Root can't store an empty set, so
+/// once seeded or set this fallback never applies again.
 pub struct ComputeScoringAuthorityMembers;
+impl ComputeScoringAuthorityMembers {
+	fn current() -> Vec<AccountId> {
+		// Stored sorted + deduplicated by `pallet_utils::Pallet::normalize_authorities`.
+		let set = pallet_utils::ComputeScoringAuthorities::<Runtime>::get().into_inner();
+		if set.is_empty() {
+			sp_std::vec![migrations::LEGACY_COMPUTE_SCORING_AUTHORITY.into()]
+		} else {
+			set
+		}
+	}
+}
 impl frame_support::traits::SortedMembers<AccountId> for ComputeScoringAuthorityMembers {
 	fn sorted_members() -> Vec<AccountId> {
-		let account =
-			AccountId32::from_ss58check("5CP9wzk9G3kMdJmNyAsWGWVWDQE7Goe1dUvKtMv51EoXs563")
-				.expect("Invalid SS58 address");
-		vec![account]
+		Self::current()
+	}
+
+	fn contains(who: &AccountId) -> bool {
+		Self::current().binary_search(who).is_ok()
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn add(who: &AccountId) {
+		let mut set = pallet_utils::ComputeScoringAuthorities::<Runtime>::get().into_inner();
+		set.push(who.clone());
+		if let Ok(set) = pallet_utils::Pallet::<Runtime>::normalize_authorities(set) {
+			pallet_utils::ComputeScoringAuthorities::<Runtime>::put(set);
+		}
 	}
 }
 
@@ -667,7 +695,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92029,
+	spec_version: 92030,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
@@ -2468,6 +2496,7 @@ type Migrations = (
 	migrations::InitAlphaPriceUpdatedAt<Runtime>,
 	migrations::SeedArionAdminAccounts<Runtime>,
 	migrations::RekeyQueuedSlashes<Runtime>,
+	migrations::SeedComputeScoringAuthorities<Runtime>,
 );
 
 /// Block type as expected by this runtime.

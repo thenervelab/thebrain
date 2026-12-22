@@ -263,35 +263,71 @@ pub fn local_mainnet_config(chain_id: u64) -> Result<ChainSpec, String> {
 		.build())
 }
 
+/// `--chain hippius`: mainnet from `chainspecs/mainnet/hippius_raw_bak.json`, with the spec 9006
+/// runtime in `hippius_mainnet_runtime.compact.compressed.wasm` substituted from block 68899.
+///
+/// A code substitute applies only while the on-chain runtime has the substitute's own
+/// spec_version. On mainnet, spec 9006 runs from before block 68899 to 77847, so this one
+/// replaces the on-chain 9006 code for blocks 68899..=77847.
+///
+/// `--chain hippius-mainnet` (`chainspecs/mainnet/hippius-mainnet.json`) carries a different
+/// substitute: a spec 9007 runtime at 68900, which applies from block 77848 (where the chain
+/// moves to 9007) until the next upgrade. The two aliases therefore execute different code over
+/// different block ranges; `tests::code_substitutes_are_pinned` keeps both from changing silently.
 pub fn hippius_mainnet_config(_chain_id: u64) -> Result<ChainSpec, String> {
-	// Load the custom chainspec from JSON file
 	let custom_chainspec_bytes = include_bytes!("../../../chainspecs/mainnet/hippius_raw_bak.json");
 	let mut chain_spec_json: serde_json::Value =
 		serde_json::from_slice(custom_chainspec_bytes).map_err(|e| e.to_string())?;
 
-	println!("Switching runtime: Code, Block number = 68900");
-
-	let code_substitute_68900 = include_bytes!("hippius_mainnet_runtime.compact.compressed.wasm");
 	sc_chain_spec::set_code_substitute_in_json_chain_spec(
 		&mut chain_spec_json,
-		code_substitute_68900,
-		68899,
+		MAINNET_SUBSTITUTE_9006,
+		MAINNET_SUBSTITUTE_9006_BLOCK,
 	);
 
-	// // Load and set the code substitute
-	// let code_substitute_68900_hex = include_bytes!("code_substitute_68900.txt");
-
-	// sc_chain_spec::set_code_substitute_in_json_chain_spec(
-	//     &mut chain_spec_json,
-	//     Vec::from_hex(code_substitute_68900_hex)
-	//         .map_err(|e| e.to_string())?
-	//         .as_slice(),
-	//     68899,
-	// );
-
-	// Convert the modified JSON back to a ChainSpec
 	let chain_spec_bytes = chain_spec_json.to_string().into_bytes();
 	ChainSpec::from_json_bytes(chain_spec_bytes).map_err(|e| e.to_string())
+}
+
+/// The spec 9006 runtime `--chain hippius` substitutes from [`MAINNET_SUBSTITUTE_9006_BLOCK`].
+const MAINNET_SUBSTITUTE_9006: &[u8] = include_bytes!("hippius_mainnet_runtime.compact.compressed.wasm");
+const MAINNET_SUBSTITUTE_9006_BLOCK: u64 = 68899;
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use sp_core::hashing::blake2_256;
+
+	/// Both mainnet aliases substitute historical runtime code; changing either changes how a
+	/// node re-executes that history. Update these hashes only on purpose.
+	#[test]
+	fn code_substitutes_are_pinned() {
+		assert_eq!(
+			hex::encode(blake2_256(MAINNET_SUBSTITUTE_9006)),
+			"64ecf29e005435368f8425768decf5b214057fa784ad54b584cd7e60f8bbf35a"
+		);
+		let spec: serde_json::Value = serde_json::from_slice(include_bytes!(
+			"../../../chainspecs/mainnet/hippius-mainnet.json"
+		))
+		.unwrap();
+		let subs = spec["codeSubstitutes"].as_object().unwrap();
+		assert_eq!(subs.keys().collect::<Vec<_>>(), vec!["68900"]);
+		let code = hex::decode(subs["68900"].as_str().unwrap().trim_start_matches("0x")).unwrap();
+		assert_eq!(
+			hex::encode(blake2_256(&code)),
+			"3ff3a9ac96059a3db551764a22fec5b1a0ef5daca53f3061c7e30fb8faad33e1"
+		);
+	}
+
+	#[test]
+	fn hippius_alias_builds_with_its_substitute() {
+		let spec = hippius_mainnet_config(0).unwrap();
+		let json: serde_json::Value = serde_json::from_str(&spec.as_json(true).unwrap()).unwrap();
+		assert!(json["codeSubstitutes"]
+			.as_object()
+			.unwrap()
+			.contains_key(&MAINNET_SUBSTITUTE_9006_BLOCK.to_string()));
+	}
 }
 
 /// Configure initial storage state for FRAME modules.

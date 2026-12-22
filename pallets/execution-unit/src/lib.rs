@@ -49,15 +49,6 @@ pub mod crypto {
 	}
 }
 
-/// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
-/// some compute, so a block of these calls is bounded by weight as well as by length.
-pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
-	use frame_support::traits::Get;
-	T::DbWeight::get()
-		.reads_writes(4, 4)
-		.saturating_add(frame_support::weights::Weight::from_parts(25_000_000, 0))
-}
-
 #[frame_support::pallet]
 pub mod pallet {
 	use super::*;
@@ -399,7 +390,7 @@ pub mod pallet {
 	#[pallet::call]
 	impl<T: Config> Pallet<T> {
 		#[pallet::call_index(0)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn add_hardware_info(
 			origin: OriginFor<T>,
 			node_id: Vec<u8>,
@@ -536,11 +527,11 @@ pub mod pallet {
 
 			Self::deposit_event(Event::NodeSpecsStored { node_id });
 			log::info!("✅ Successfully updated hardware info ");
-			Ok(Pays::No.into())
+			Ok(().into())
 		}
 
 		#[pallet::call_index(1)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn metrics_data_update(
 			origin: OriginFor<T>,
 			node_id: Vec<u8>,
@@ -623,7 +614,7 @@ pub mod pallet {
 			BlockNumbers::<T>::insert(node_id, block_vec);
 			log::info!("✅ Successfully updated metrics");
 			log::info!("✅ Successfully updated block numbers");
-			Ok(Pays::No.into())
+			Ok(().into())
 		}
 
 		/// Sudo function to enable purging of deregistered nodes

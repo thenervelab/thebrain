@@ -6921,7 +6921,6 @@ dependencies = [
  "log",
  "pallet-arion",
  "pallet-registration",
- "pallet-utils",
  "parity-scale-codec",
  "scale-info",
  "serde",
