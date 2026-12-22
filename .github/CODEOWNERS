@@ -1,5 +1,4 @@
-# A codeowner just oversees some part of the codebase. If an owned file is changed then the
-# corresponding codeowner receives a review request. An approval of the codeowner is
-# not required for merging a PR.
+# Every change needs an approval from one of these owners before it can merge into main.
+# This is enforced only while main has a rule that requires review from code owners.
 
-* @sorpaas
+* @GeorgiosDelkos @masterdubs
