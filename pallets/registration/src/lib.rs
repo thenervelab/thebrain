@@ -9,26 +9,6 @@ pub trait ProxyTypeCompat {
 	fn is_non_transfer(&self) -> bool;
 	fn is_any(&self) -> bool;
 }
-/// HIP-01: any SN75 permit holder can register a `Validator` node, so a node type check alone is
-/// not trust. A validator-gated call is refunded only for the Hippius-operated validators
-/// ([`pallet_utils::TRUSTED_VALIDATORS`]), checking both the signer and the account it acts for.
-pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode) -> frame_support::dispatch::Pays {
-	if pallet_utils::is_trusted_validator(who) || pallet_utils::is_trusted_validator(main_account) {
-		frame_support::dispatch::Pays::No
-	} else {
-		frame_support::dispatch::Pays::Yes
-	}
-}
-
-
-/// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
-/// some compute, so a block of these calls is bounded by weight as well as by length.
-pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
-	use frame_support::traits::Get;
-	T::DbWeight::get()
-		.reads_writes(4, 4)
-		.saturating_add(frame_support::weights::Weight::from_parts(25_000_000, 0))
-}
 
 #[frame_support::pallet]
 pub mod pallet {
@@ -473,7 +453,7 @@ pub mod pallet {
 	#[pallet::call]
 	impl<T: Config> Pallet<T> {
 		#[pallet::call_index(0)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn force_register_coldkey_node(
 			origin: OriginFor<T>,
 			owner: T::AccountId,
@@ -512,7 +492,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(1)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn register_node_with_coldkey(
 			origin: OriginFor<T>,
 			node_type: NodeType,
@@ -734,7 +714,7 @@ pub mod pallet {
 
 		/// Sudo function to enable or disable fee charging
 		#[pallet::call_index(6)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_fee_charging(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
 			// Ensure only root can call this
 			ensure_root(origin)?;
@@ -750,12 +730,12 @@ pub mod pallet {
 
 		/// Sudo function to update the fee for a specific node type
 		#[pallet::call_index(7)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_node_type_fee_floor(
 			origin: OriginFor<T>,
 			node_type: NodeType,
 			fee: BalanceOf<T>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			// Ensure the caller is an authority
 			let authority = ensure_signed(origin)?;
 			CreditsPallet::<T>::ensure_is_authority(&authority)?;
@@ -766,11 +746,11 @@ pub mod pallet {
 			// Deposit an event to notify about the fee update
 			Self::deposit_event(Event::<T>::NodeTypeFeeUpdated { node_type, fee });
 
-			Ok(Pays::No.into())
+			Ok(())
 		}
 
 		#[pallet::call_index(8)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_node_type_disabled(
 			origin: OriginFor<T>,
 			node_type: NodeType,
@@ -789,7 +769,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(9)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn force_unregister_coldkey_node(
 			origin: OriginFor<T>,
 			node_id: Vec<u8>,
@@ -802,7 +782,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(10)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn unregister_main_node(
 			origin: OriginFor<T>,
 			node_id: Vec<u8>,
@@ -829,7 +809,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(11)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn swap_node_owner(
 			origin: OriginFor<T>,
 			node_id: Vec<u8>,
@@ -869,7 +849,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(12)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn submit_deregistration_report(
 			origin: OriginFor<T>,
 			node_ids: Vec<Vec<u8>>,
@@ -910,12 +890,12 @@ pub mod pallet {
 			}
 			TemporaryDeregistrationReports::<T>::insert(&main_account, existing_reports);
 
-			Ok(crate::validator_fee(&who, &main_account).into())
+			Ok(().into())
 		}
 
 		/// Ban or unban an account from registering nodes
 		#[pallet::call_index(13)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_account_ban_status(
 			origin: OriginFor<T>,
 			account: T::AccountId,
@@ -939,7 +919,7 @@ pub mod pallet {
 		///
 		/// Can only be called by root.
 		#[pallet::call_index(14)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_whitelisted_validators(
 			origin: OriginFor<T>,
 			validators: Vec<T::AccountId>,
@@ -959,7 +939,7 @@ pub mod pallet {
 
 		/// Toggle the de-registration switch (root only)
 		#[pallet::call_index(15)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn set_deregistration_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
 			// Only root can call this function
 			ensure_root(origin)?;
