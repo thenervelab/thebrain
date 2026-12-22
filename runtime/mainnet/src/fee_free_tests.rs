@@ -174,24 +174,27 @@ fn validator_call_is_refunded_only_for_trusted_validators() {
 		register_validator(&trusted, b"trusted-node");
 		register_validator(&outsider, b"outsider-node");
 
-		let calls = [
-			RuntimeCall::AccountProfile(pallet_account_profile::Call::set_public_item {
-				item: b"ab".to_vec(),
-			}),
-			RuntimeCall::Arion(pallet_arion::Call::update_user_file_size {
-				account_id: acc(1),
-				file_size: 1,
-				file_count: 1,
-			}),
-		];
-		for call in calls {
-			let info = call.get_dispatch_info();
-			let post = call.clone().dispatch(RuntimeOrigin::signed(trusted.clone())).unwrap();
-			assert_eq!(post.pays_fee(&info), Pays::No, "{call:?}");
-			// An outsider's validator node passes the node-type check, but the call is not free.
-			let post = call.clone().dispatch(RuntimeOrigin::signed(outsider.clone())).unwrap();
-			assert_eq!(post.pays_fee(&info), Pays::Yes, "{call:?}");
-		}
+		let call = RuntimeCall::AccountProfile(pallet_account_profile::Call::set_public_item {
+			item: b"ab".to_vec(),
+		});
+		let info = call.get_dispatch_info();
+		let post = call.clone().dispatch(RuntimeOrigin::signed(trusted.clone())).unwrap();
+		assert_eq!(post.pays_fee(&info), Pays::No, "{call:?}");
+		// An outsider's validator node passes the node-type check, but the call is not free.
+		let post = call.clone().dispatch(RuntimeOrigin::signed(outsider.clone())).unwrap();
+		assert_eq!(post.pays_fee(&info), Pays::Yes, "{call:?}");
+
+		// Writing another account's file stats is for trusted validators only, and free for them.
+		let call = RuntimeCall::Arion(pallet_arion::Call::update_user_file_size {
+			account_id: acc(1),
+			file_size: 1,
+			file_count: 1,
+		});
+		let info = call.get_dispatch_info();
+		let post = call.clone().dispatch(RuntimeOrigin::signed(trusted.clone())).unwrap();
+		assert_eq!(post.pays_fee(&info), Pays::No);
+		let err = call.dispatch(RuntimeOrigin::signed(outsider.clone())).unwrap_err();
+		assert_eq!(err.error, pallet_arion::Error::<Runtime>::NotTrustedValidator.into());
 	});
 }
 
@@ -219,5 +222,37 @@ fn user_file_size_batch_is_capped_and_weight_scales() {
 		assert!(batch(max).dispatch(RuntimeOrigin::signed(trusted.clone())).is_ok());
 		let err = batch(max + 1).dispatch(RuntimeOrigin::signed(trusted)).unwrap_err();
 		assert_eq!(err.error, pallet_arion::Error::<Runtime>::TooManyUserFileSizeUpdates.into());
+	});
+}
+
+#[test]
+fn only_trusted_validators_force_deregister_other_families_children() {
+	ext().execute_with(|| {
+		let outsider = acc(7);
+		register_validator(&outsider, b"outsider-node");
+		let err = RuntimeCall::Arion(pallet_arion::Call::force_deregister_child { child: acc(9) })
+			.dispatch(RuntimeOrigin::signed(outsider.clone()))
+			.unwrap_err();
+		assert_eq!(err.error, pallet_arion::Error::<Runtime>::NotTrustedValidator.into());
+		let err = RuntimeCall::ComputeScoring(pallet_compute_scoring::Call::force_deregister_child {
+			child: acc(9),
+		})
+		.dispatch(RuntimeOrigin::signed(outsider))
+		.unwrap_err();
+		assert_eq!(err.error, pallet_compute_scoring::Error::<Runtime>::NotAValidator.into());
+
+		// A trusted validator gets past the gate (and stops at the unknown child).
+		let trusted = trusted_validator();
+		register_validator(&trusted, b"trusted-node");
+		let err = RuntimeCall::Arion(pallet_arion::Call::force_deregister_child { child: acc(9) })
+			.dispatch(RuntimeOrigin::signed(trusted.clone()))
+			.unwrap_err();
+		assert_eq!(err.error, pallet_arion::Error::<Runtime>::ChildNotRegistered.into());
+		let err = RuntimeCall::ComputeScoring(pallet_compute_scoring::Call::force_deregister_child {
+			child: acc(9),
+		})
+		.dispatch(RuntimeOrigin::signed(trusted))
+		.unwrap_err();
+		assert_eq!(err.error, pallet_compute_scoring::Error::<Runtime>::ChildNotRegistered.into());
 	});
 }
