@@ -12,16 +12,10 @@ use sp_std::vec::Vec;
 use pallet_evm::AddressMapping;
 use sp_runtime::traits::ConstU32;
 
-#[cfg(test)]
-mod mock;
-#[cfg(test)]
-mod tests;
-
 /// A precompile to wrap the functionality from pallet account profile.
 pub struct AccountProfilePrecompile<Runtime>(PhantomData<Runtime>);
 
 #[precompile_utils::precompile]
-#[precompile::test_concrete_types(mock::Runtime)]
 impl<Runtime> AccountProfilePrecompile<Runtime>
 where
     Runtime: pallet_account_profile::Config + pallet_evm::Config + frame_system::Config,

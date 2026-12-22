@@ -89,6 +89,46 @@ fn signature_verification_works_secp256r1_ecdsa() {
 	});
 }
 
+/// A genuine signature checked against another message, or with `s` changed, must not verify.
+#[test]
+fn signature_that_does_not_match_returns_false() {
+	ExtBuilder.build().execute_with(|| {
+		let private_key = field_element_from_be_hex("01");
+		let message = field_element_from_be_hex("02");
+		let k = field_element_from_be_hex("03");
+		let signature = starknet_crypto::sign(&private_key, &message, &k).unwrap();
+		let public_key = starknet_crypto::get_public_key(&private_key);
+		let public_bytes = Point::<Stark>::from_x_and_parity(
+			&Coordinate::from_be_bytes(&public_key.to_bytes_be()).unwrap(),
+			Parity::Odd,
+		)
+		.unwrap()
+		.to_bytes(true)
+		.to_vec();
+		let mut encoded: [u8; 64] = [0u8; 64];
+		encoded[..32].copy_from_slice(&signature.r.to_bytes_be());
+		encoded[32..].copy_from_slice(&signature.s.to_bytes_be());
+		let other_message = field_element_from_be_hex("04");
+		let mut other_s = encoded;
+		other_s[63] ^= 1;
+
+		for (sig, msg) in [(encoded, other_message), (other_s, message)] {
+			precompiles()
+				.prepare_test(
+					TestAccount::Alex,
+					H160::from_low_u64_be(1),
+					PCall::verify {
+						public_bytes: public_bytes.clone().into(),
+						signature_bytes: sig.to_vec().into(),
+						message: msg.to_bytes_be().to_vec().into(),
+					},
+				)
+				.expect_no_logs()
+				.execute_returns(false);
+		}
+	});
+}
+
 pub fn field_element_from_be_hex(hex: &str) -> Felt {
 	let decoded = hex::decode(hex.trim_start_matches("0x")).unwrap();
 
