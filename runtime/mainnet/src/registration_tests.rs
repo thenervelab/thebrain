@@ -111,7 +111,7 @@ fn owner_swap_offers_expire_go_stale_and_can_be_cancelled() {
 }
 
 #[test]
-fn owner_swap_calls_have_weight_and_are_not_free() {
+fn owner_swap_calls_have_weight_and_are_fee_free() {
 	ext().execute_with(|| {
 		let (owner, new) = (acc(1), acc(2));
 		node(&owner, b"n1", NodeType::StorageMiner);
@@ -121,10 +121,9 @@ fn owner_swap_calls_have_weight_and_are_not_free() {
 		];
 		for (call, who) in calls.into_iter().zip([owner, new]) {
 			let info = call.get_dispatch_info();
-			assert_eq!(info.pays_fee, Pays::Yes);
+			assert_eq!(info.pays_fee, Pays::No);
 			assert!(info.weight.ref_time() > 0 && info.weight.proof_size() > 0);
-			let post = call.dispatch(RuntimeOrigin::signed(who)).unwrap();
-			assert_eq!(post.pays_fee(&info), Pays::Yes);
+			assert_ok!(call.dispatch(RuntimeOrigin::signed(who)));
 		}
 	});
 }

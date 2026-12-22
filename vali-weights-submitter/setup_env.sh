@@ -6,7 +6,7 @@ echo "Setting up environment variables for Bittensor Weight Submitter..."
 # Check if BITTENSOR_MNEMONIC is already set
 if [ -n "$BITTENSOR_MNEMONIC" ]; then
     echo "✓ BITTENSOR_MNEMONIC is already set"
-    echo "Current value: ${BITTENSOR_MNEMONIC:0:20}..."
+    echo "  (${#BITTENSOR_MNEMONIC} characters; not printed)"
 else
     echo "BITTENSOR_MNEMONIC is not set"
     echo ""

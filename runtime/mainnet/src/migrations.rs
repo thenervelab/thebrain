@@ -512,6 +512,45 @@ impl<T: pallet_arion::Config<AccountId = AccountId>> OnRuntimeUpgrade for SeedAr
 	}
 }
 
+/// Seeds `pallet_utils::ComputeScoringAuthorities` with the account the runtime hardcoded
+/// before the set moved to storage, so the upgrade changes nothing until root rotates it.
+/// Does nothing once the set is non-empty.
+pub struct SeedComputeScoringAuthorities<T>(sp_std::marker::PhantomData<T>);
+
+/// Raw public key of `5CP9wzk9G3kMdJmNyAsWGWVWDQE7Goe1dUvKtMv51EoXs563`.
+pub const LEGACY_COMPUTE_SCORING_AUTHORITY: [u8; 32] =
+	hex_literal::hex!("0e1240135b0cf1f7f19054dcc465bccc24de3df0d67bca34a69b5dea11f67d60");
+
+impl<T: pallet_utils::Config<AccountId = AccountId>> OnRuntimeUpgrade
+	for SeedComputeScoringAuthorities<T>
+{
+	fn on_runtime_upgrade() -> Weight {
+		if !pallet_utils::ComputeScoringAuthorities::<T>::get().is_empty() {
+			return T::DbWeight::get().reads(1);
+		}
+		let authority: AccountId = LEGACY_COMPUTE_SCORING_AUTHORITY.into();
+		match pallet_utils::Pallet::<T>::normalize_authorities(sp_std::vec![authority]) {
+			Ok(set) => {
+				pallet_utils::ComputeScoringAuthorities::<T>::put(set);
+				log::info!(target: "runtime::migration", "SeedComputeScoringAuthorities: seeded");
+			},
+			Err(_) => {
+				log::error!(target: "runtime::migration", "SeedComputeScoringAuthorities: seed failed")
+			},
+		}
+		T::DbWeight::get().reads_writes(1, 1)
+	}
+
+	#[cfg(feature = "try-runtime")]
+	fn post_upgrade(_state: sp_std::vec::Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
+		frame_support::ensure!(
+			!pallet_utils::ComputeScoringAuthorities::<T>::get().is_empty(),
+			"utils: ComputeScoringAuthorities empty after seeding"
+		);
+		Ok(())
+	}
+}
+
 /// Moves queued slashes onto the new schedule when `SlashDeferDuration` drops from 10 to 7 eras.
 ///
 /// A deferred slash is queued under `offence_era + defer + 1`, and when it is applied its offence
