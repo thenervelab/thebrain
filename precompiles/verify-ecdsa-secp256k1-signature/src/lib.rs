@@ -32,11 +32,40 @@ type ECDSAPubKeyBytes = ConstU32<33>;
 // ECDSA signature bytes
 type ECDSASignatureBytes = ConstU32<65>;
 
+
+/// Validator time for one verify, in picoseconds: secp256k1 ECDSA (k256 0.13.4) in Wasm (wasmtime 8.0.1, as the
+/// node runs it) measured on the testnet validator (n=300, 2026-12-15) at 639.4 µs for a
+/// 32-byte message. Per byte: 59.3 ns, the laptop rate (10.09 ns) times this scheme's validator/laptop ratio (5.87); the validator's
+/// own 32 B vs 4096 B difference is within its run-to-run noise for most schemes, so the larger rate is used.
+pub const VERIFY_BASE_PS: u64 = 639_400_000;
+/// Extra validator time per message byte, in picoseconds. See [`VERIFY_BASE_PS`].
+pub const VERIFY_PER_BYTE_PS: u64 = 59_300;
+
+/// Gas for one call with `input_len` bytes of calldata: the validator time converted at the
+/// runtime's `WeightPerGas`, rounded up. The per-byte rate applies to the whole input (message,
+/// key, signature and ABI encoding), so it can be charged from the raw input before anything is
+/// decoded; the fixed part adds a few hundred bytes' worth.
+pub fn verify_gas<Runtime: pallet_evm::Config>(input_len: usize) -> u64 {
+	use sp_core::Get;
+	let ps = VERIFY_BASE_PS
+		.saturating_add(VERIFY_PER_BYTE_PS.saturating_mul(input_len as u64));
+	ps.div_ceil(Runtime::WeightPerGas::get().ref_time().max(1))
+}
+
 /// A precompile to verify EcdsaSecp256k1 signature
 pub struct EcdsaSecp256k1Precompile<Runtime>(PhantomData<Runtime>);
 
 #[precompile_utils::precompile]
 impl<Runtime: pallet_evm::Config> EcdsaSecp256k1Precompile<Runtime> {
+	/// Charges the whole call (see [`verify_gas`]) from the raw input, before any argument
+	/// is decoded or copied, so an out-of-gas call does no work.
+	#[precompile::pre_check]
+	fn pre_check(handle: &mut impl PrecompileHandle) -> EvmResult {
+		let input_len = handle.input().len();
+		handle.record_cost(verify_gas::<Runtime>(input_len))?;
+		Ok(())
+	}
+
 	#[precompile::public("verify(bytes,bytes,bytes)")]
 	#[precompile::view]
 	fn verify(
@@ -56,6 +85,11 @@ impl<Runtime: pallet_evm::Config> EcdsaSecp256k1Precompile<Runtime> {
 			signature_bytes, public_bytes, message,
 		);
 
+		// A compressed SEC1 key is exactly 33 bytes. Converting any other length to the
+		// fixed-size array below would panic.
+		if public_bytes.len() != 33 {
+			return Ok(false);
+		}
 		let maybe_pub_key_point = k256::AffinePoint::from_bytes(public_bytes.as_slice().into());
 
 		let pub_key_point = if let Some(x) = maybe_pub_key_point.into() {

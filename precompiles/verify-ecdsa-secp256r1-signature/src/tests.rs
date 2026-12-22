@@ -99,3 +99,74 @@ fn signature_verification_works_secp256r1_ecdsa() {
 			.execute_returns(true);
 	});
 }
+
+#[test]
+fn verify_charges_its_cost_up_front() {
+	ExtBuilder::default().build().execute_with(|| {
+		let pair = ecdsa::Pair::from_seed(b"12345678901234567890123456789012");
+		let public = pair.public();
+		let signature = hex!["0042"];
+		let message = hex!["00"];
+
+		let call = || PCall::verify {
+			public_bytes: public.0.to_vec().into(),
+			signature_bytes: signature.into(),
+			message: message.into(),
+		};
+		let input_len = Vec::<u8>::from(call()).len();
+		precompiles()
+			.prepare_test(
+				TestAccount::Alex,
+				H160::from_low_u64_be(1),
+				call(),
+			)
+			.expect_cost(crate::verify_gas::<Runtime>(input_len))
+			.expect_no_logs()
+			.execute_returns(false);
+	});
+}
+
+#[test]
+fn verify_runs_out_of_gas_below_its_cost() {
+	ExtBuilder::default().build().execute_with(|| {
+		let pair = ecdsa::Pair::from_seed(b"12345678901234567890123456789012");
+		let public = pair.public();
+		let signature = hex!["0042"];
+		let message = hex!["00"];
+
+		let call = || PCall::verify {
+			public_bytes: public.0.to_vec().into(),
+			signature_bytes: signature.into(),
+			message: message.into(),
+		};
+		let input_len = Vec::<u8>::from(call()).len();
+		precompiles()
+			.prepare_test(
+				TestAccount::Alex,
+				H160::from_low_u64_be(1),
+				call(),
+			)
+			.with_target_gas(Some(crate::verify_gas::<Runtime>(input_len) - 1))
+			.execute_error(fp_evm::ExitError::OutOfGas);
+	});
+}
+
+#[test]
+fn short_or_empty_public_key_returns_false() {
+	ExtBuilder::default().build().execute_with(|| {
+		for public in [vec![], vec![2u8; 32]] {
+			precompiles()
+				.prepare_test(
+					TestAccount::Alex,
+					H160::from_low_u64_be(1),
+					PCall::verify {
+						public_bytes: public.into(),
+						signature_bytes: vec![0u8; 64].into(),
+						message: vec![0u8; 32].into(),
+					},
+				)
+				.expect_no_logs()
+				.execute_returns(false);
+		}
+	});
+}

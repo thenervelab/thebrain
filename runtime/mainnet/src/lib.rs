@@ -30,6 +30,8 @@ pub mod signed_extensions;
 #[cfg(test)]
 mod fee_tests;
 #[cfg(test)]
+mod evm_gas_tests;
+#[cfg(test)]
 mod evm_deploy_tests;
 #[cfg(test)]
 mod era_payout_tests;
@@ -695,7 +697,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	spec_name: create_runtime_str!("hippius"),
 	impl_name: create_runtime_str!("hippius"),
 	authoring_version: 1,
-	spec_version: 92030,
+	spec_version: 92031,
 	impl_version: 1,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 1,
@@ -3262,34 +3264,6 @@ impl_runtime_apis! {
 					_ => (None, None),
 				};
 			let evm_config = config.as_ref().unwrap_or(<Runtime as pallet_evm::Config>::config());
-
-			// Check if the call is to your precompile address
-			let precompile_address = H160::from_low_u64_be(2086); // Replace with your precompile address
-			if to == precompile_address {
-				// Set gas fees to zero for this precompile call
-				let zero_fee = U256::zero();
-				let zero_priority_fee = U256::zero();
-				// You can also modify the gas limit if needed
-				let modified_gas_limit = gas_limit; // or any other logic you want
-
-				// Call the precompile with modified fees
-				return <Runtime as pallet_evm::Config>::Runner::call(
-					from,
-					to,
-					data,
-					value,
-					modified_gas_limit.unique_saturated_into(),
-					Some(zero_fee),
-					Some(zero_priority_fee),
-					nonce,
-					access_list.unwrap_or_default(),
-					false, // is_transactional
-					true,  // validate
-					None,  // weight_limit
-					None,  // proof_size_base_cost
-					<Runtime as pallet_evm::Config>::config(),
-				).map_err(|err| err.error.into());
-			}
 
 			<Runtime as pallet_evm::Config>::Runner::call(
 				from,
