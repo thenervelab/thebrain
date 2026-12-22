@@ -1,4 +1,3 @@
-# Every change needs an approval from one of these owners before it can merge into main.
-# This is enforced only while main has a rule that requires review from code owners.
+# Code owners for this repository.
 
 * @GeorgiosDelkos @masterdubs
