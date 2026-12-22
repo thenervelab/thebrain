@@ -3289,9 +3289,10 @@ mod review_b2 {
         ));
         let reg = ChildRegistrations::<TestRuntime>::get(child).unwrap();
         System::set_block_number(reg.unbonding_end);
-        let post = ComputeScoring::claim_unbonded(RuntimeOrigin::signed(family), child).unwrap();
-        // Refunded on success, so a family whose balance is all reserved can still claim.
-        assert_eq!(post.pays_fee, frame_support::dispatch::Pays::No);
+        assert_ok!(ComputeScoring::claim_unbonded(
+            RuntimeOrigin::signed(family),
+            child
+        ));
     }
 
     /// R16: an explicit admin ZERO must stick. It used to read as

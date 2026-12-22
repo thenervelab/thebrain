@@ -43,3 +43,29 @@ jobs:
       # pallet-pq-keys unit tests and the NIST ACVP ML-DSA-65 vectors.
       - name: Run pq-keys tests (ACVP vectors)
         run: cargo test -p pallet-pq-keys
+
+      # Every crate's test targets must compile, not just the runtime's. Excluded: the
+      # wasm-only EVM tracer, and the unused pallets chore/remove-ip-and-unused-pallets deletes.
+      - name: Check all test targets compile
+        env:
+          SKIP_WASM_BUILD: 1
+          # librocksdb-sys 0.11 (RocksDB 8.1) misses `#include <cstdint>`, which GCC 13+ requires.
+          CXXFLAGS: -include cstdint
+        run: >
+          cargo check --workspace --all-targets
+          --exclude evm-tracer --exclude ipfs-pallet --exclude pallet-compute --exclude pallet-ip
+          --exclude pallet-subaccount --exclude pallet-sub-account-precompile
+          --exclude pallet-notifications-precompile
+
+      # Pallet, precompile and shared-type suites (the runtime's run above).
+      - name: Run workspace tests
+        env:
+          SKIP_WASM_BUILD: 1
+          # librocksdb-sys 0.11 (RocksDB 8.1) misses `#include <cstdint>`, which GCC 13+ requires.
+          CXXFLAGS: -include cstdint
+        run: >
+          cargo test --workspace
+          --exclude hippius-mainnet-runtime
+          --exclude evm-tracer --exclude ipfs-pallet --exclude pallet-compute --exclude pallet-ip
+          --exclude pallet-subaccount --exclude pallet-sub-account-precompile
+          --exclude pallet-notifications-precompile

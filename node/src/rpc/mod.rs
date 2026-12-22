@@ -183,6 +183,7 @@ where
 	let io = create_eth::<_, _, _, _, _, _, _, DefaultEthConfig<C, BE>>(
 		io,
 		eth,
+		deny_unsafe,
 		subscription_task_executor,
 		pubsub_notification_sinks,
 	)?;
@@ -267,6 +268,7 @@ where
 	let io = create_eth::<_, _, _, _, _, _, _, DefaultEthConfig<C, BE>>(
 		io,
 		eth,
+		deny_unsafe,
 		subscription_task_executor,
 		pubsub_notification_sinks,
 	)?;
