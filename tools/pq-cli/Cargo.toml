@@ -26,3 +26,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 jsonrpsee = { workspace = true, features = ["http-client"] }
 serde_json = { workspace = true, features = ["std"] }
 hex = { workspace = true, features = ["std"] }
+# Not used directly. jsonrpsee's http-client pulls in rustls-platform-verifier 0.3, whose
+# Linux code needs `std::error::Error` on rustls-webpki 0.102's error type, and nothing
+# else in the tree turns 0.102's `std` feature on (rustls itself now uses 0.103).
+rustls-webpki = { version = "0.102", default-features = false, features = ["std"] }

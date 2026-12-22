@@ -4152,6 +4152,7 @@ dependencies = [
  "pallet-proxy 37.0.0",
  "pallet-transaction-payment",
  "parity-scale-codec",
+ "rustls-webpki 0.102.8",
  "serde_json",
  "sp-core 34.0.0 (git+https://github.com/paritytech/polkadot-sdk?branch=stable2407)",
  "sp-runtime 39.0.3",
@@ -7034,7 +7035,6 @@ dependencies = [
  "log",
  "pallet-arion",
  "pallet-registration",
- "pallet-utils",
  "parity-scale-codec",
  "scale-info",
  "serde",
@@ -10377,6 +10377,7 @@ dependencies = [
  "rpc-primitives-node-metrics",
  "sc-client-api",
  "sc-network",
+ "sc-rpc-api",
  "sc-utils",
  "sp-api",
  "sp-block-builder",
@@ -10747,6 +10748,7 @@ version = "0.102.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64ca1bc8749bd4cf37b5ce386cc146580777b4e8572c7b97baf22c83f444bee9"
 dependencies = [
+ "ring 0.17.14",
  "rustls-pki-types",
  "untrusted 0.9.0",
 ]

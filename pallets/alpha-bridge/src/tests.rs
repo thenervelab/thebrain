@@ -1858,22 +1858,32 @@ fn test_attest_staking_reward_transfer_reaches_threshold_and_mints() {
 }
 
 #[test]
-fn test_propose_staking_reward_transfer_not_guardian_fails() {
+fn test_propose_staking_reward_transfer_needs_only_the_whitelist() {
 	new_test_ext().execute_with(|| {
-		// Whitelisted but not in the guardian set
+		// Whitelisted but not in the guardian set: reward proposals are gated on the
+		// whitelist alone (the guardian check was removed on purpose).
 		let non_guardian = user1();
 		assert_ok!(AlphaBridge::<Test>::add_reward_bridge_whitelist(
 			RuntimeOrigin::root(),
 			non_guardian.clone()
 		));
 
-		assert_noop!(
-			AlphaBridge::<Test>::propose_staking_reward_transfer(
-				RuntimeOrigin::signed(non_guardian),
-				1_000_000_000u128
-			),
-			Error::<Test>::NotGuardian
-		);
+		assert_ok!(AlphaBridge::<Test>::propose_staking_reward_transfer(
+			RuntimeOrigin::signed(non_guardian),
+			1_000_000_000u128
+		));
+	});
+}
+
+#[test]
+fn an_unset_threshold_never_finalizes() {
+	new_test_ext().execute_with(|| {
+		crate::ApproveThreshold::<Test>::kill();
+		assert!(!AlphaBridge::<Test>::threshold_reached(0));
+		assert!(!AlphaBridge::<Test>::threshold_reached(5));
+		crate::ApproveThreshold::<Test>::put(2);
+		assert!(!AlphaBridge::<Test>::threshold_reached(1));
+		assert!(AlphaBridge::<Test>::threshold_reached(2));
 	});
 }
 
