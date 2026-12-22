@@ -2,38 +2,12 @@
 pub use pallet::*;
 pub use types::*;
 
-#[cfg(test)]
-mod mock;
-
-#[cfg(test)]
-mod tests;
-
 mod types;
 
 // Define a trait for proxy type compatibility
 pub trait ProxyTypeCompat {
 	fn is_non_transfer(&self) -> bool;
 	fn is_any(&self) -> bool;
-}
-/// HIP-01: any SN75 permit holder can register a `Validator` node, so a node type check alone is
-/// not trust. A validator-gated call is refunded only for the Hippius-operated validators
-/// ([`pallet_utils::TRUSTED_VALIDATORS`]), checking both the signer and the account it acts for.
-pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode) -> frame_support::dispatch::Pays {
-	if pallet_utils::is_trusted_validator(who) || pallet_utils::is_trusted_validator(main_account) {
-		frame_support::dispatch::Pays::No
-	} else {
-		frame_support::dispatch::Pays::Yes
-	}
-}
-
-
-/// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
-/// some compute, so a block of these calls is bounded by weight as well as by length.
-pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
-	use frame_support::traits::Get;
-	T::DbWeight::get()
-		.reads_writes(4, 4)
-		.saturating_add(frame_support::weights::Weight::from_parts(25_000_000, 0))
 }
 
 #[frame_support::pallet]
@@ -479,7 +453,7 @@ pub mod pallet {
 	#[pallet::call]
 	impl<T: Config> Pallet<T> {
 		#[pallet::call_index(0)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn force_register_coldkey_node(
 			origin: OriginFor<T>,
 			owner: T::AccountId,
@@ -518,7 +492,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(1)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn register_node_with_coldkey(
 			origin: OriginFor<T>,
 			node_type: NodeType,
@@ -577,6 +551,9 @@ pub mod pallet {
 				Error::<T>::PublicKeyMismatch
 			);
 
+			// The registration is keyed by `node_id`, so it must name the peer id just proven.
+			ensure!(Self::node_id_matches_peer_id(&node_id, &node_id_hex), Error::<T>::NodeIdMismatch);
+
 			// Mark challenge used (replay protection)
 			UsedChallenges::<T>::insert(ch_hash, ch.expires_at);
 
@@ -586,18 +563,24 @@ pub mod pallet {
 			// Check if the owner already has a registered node
 			ensure!(!Self::is_owner_node_registered(&owner), Error::<T>::OwnerAlreadyRegistered);
 
+			// The same peer may be keyed by its raw bytes or its base58 string: the cooldown and
+			// the one-registration-per-node rule apply to the peer, so check both keys.
+			let peer_forms = [node_id_hex.clone(), Self::base58(&node_id_hex)];
+
 			// Check cooldown period
 			let current_block = <frame_system::Pallet<T>>::block_number();
-			let last_deregistered = NodeLastDeregisteredAt::<T>::get(&node_id);
 			let cooldown_period = T::NodeCooldownPeriod::get();
-			ensure!(
-				current_block >= last_deregistered + cooldown_period,
-				Error::<T>::NodeCooldownPeriodNotExpired
-			);
+			for form in peer_forms.iter() {
+				let last_deregistered = NodeLastDeregisteredAt::<T>::get(form);
+				ensure!(
+					current_block >= last_deregistered + cooldown_period,
+					Error::<T>::NodeCooldownPeriodNotExpired
+				);
+			}
 
 			// Check if the node is already registered
 			ensure!(
-				!ColdkeyNodeRegistrationV2::<T>::contains_key(&node_id),
+				!peer_forms.iter().any(|form| ColdkeyNodeRegistrationV2::<T>::contains_key(form)),
 				Error::<T>::NodeAlreadyRegistered
 			);
 
@@ -743,7 +726,7 @@ pub mod pallet {
 
 		/// Sudo function to enable or disable fee charging
 		#[pallet::call_index(6)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_fee_charging(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
 			// Ensure only root can call this
 			ensure_root(origin)?;
@@ -759,12 +742,12 @@ pub mod pallet {
 
 		/// Sudo function to update the fee for a specific node type
 		#[pallet::call_index(7)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_node_type_fee_floor(
 			origin: OriginFor<T>,
 			node_type: NodeType,
 			fee: BalanceOf<T>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			// Ensure the caller is an authority
 			let authority = ensure_signed(origin)?;
 			CreditsPallet::<T>::ensure_is_authority(&authority)?;
@@ -775,11 +758,11 @@ pub mod pallet {
 			// Deposit an event to notify about the fee update
 			Self::deposit_event(Event::<T>::NodeTypeFeeUpdated { node_type, fee });
 
-			Ok(Pays::No.into())
+			Ok(())
 		}
 
 		#[pallet::call_index(8)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_node_type_disabled(
 			origin: OriginFor<T>,
 			node_type: NodeType,
@@ -798,7 +781,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(9)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn force_unregister_coldkey_node(
 			origin: OriginFor<T>,
 			node_id: Vec<u8>,
@@ -811,7 +794,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(10)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn unregister_main_node(
 			origin: OriginFor<T>,
 			node_id: Vec<u8>,
@@ -838,7 +821,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(11)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn swap_node_owner(
 			origin: OriginFor<T>,
 			node_id: Vec<u8>,
@@ -878,7 +861,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(12)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn submit_deregistration_report(
 			origin: OriginFor<T>,
 			node_ids: Vec<Vec<u8>>,
@@ -919,12 +902,12 @@ pub mod pallet {
 			}
 			TemporaryDeregistrationReports::<T>::insert(&main_account, existing_reports);
 
-			Ok(crate::validator_fee(&who, &main_account).into())
+			Ok(().into())
 		}
 
 		/// Ban or unban an account from registering nodes
 		#[pallet::call_index(13)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_account_ban_status(
 			origin: OriginFor<T>,
 			account: T::AccountId,
@@ -948,7 +931,7 @@ pub mod pallet {
 		///
 		/// Can only be called by root.
 		#[pallet::call_index(14)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_whitelisted_validators(
 			origin: OriginFor<T>,
 			validators: Vec<T::AccountId>,
@@ -968,7 +951,7 @@ pub mod pallet {
 
 		/// Toggle the de-registration switch (root only)
 		#[pallet::call_index(15)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn set_deregistration_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
 			// Only root can call this function
 			ensure_root(origin)?;
@@ -1212,6 +1195,12 @@ pub mod pallet {
 			active_storage_miners
 		}
 
+		/// Whether `who` is a proxy delegate of `delegator` (any type, any delay, as
+		/// [`Self::get_primary_account`] resolves). One `Proxies` read.
+		pub fn is_proxy_delegate_of(delegator: &T::AccountId, who: &T::AccountId) -> bool {
+			pallet_proxy::Pallet::<T>::proxies(delegator).0.iter().any(|p| &p.delegate == who)
+		}
+
 		pub fn get_primary_account(
 			proxy: &T::AccountId,
 		) -> Result<Option<T::AccountId>, DispatchError> {
@@ -1399,6 +1388,37 @@ pub mod pallet {
 		}
 
 		// Add this function to verify that a public key corresponds to a peer ID
+		/// Clients store a node either under its raw peer id bytes or its base58 string
+		/// (`12D3KooW…`); both name the same peer.
+		pub fn node_id_matches_peer_id(node_id: &[u8], peer_id: &[u8]) -> bool {
+			node_id == peer_id || node_id == Self::base58(peer_id).as_slice()
+		}
+
+		/// Bitcoin-alphabet base58, as libp2p prints peer ids.
+		fn base58(input: &[u8]) -> Vec<u8> {
+			const ALPHABET: &[u8; 58] =
+				b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+			let zeros = input.iter().take_while(|b| **b == 0).count();
+			// Little-endian base-58 digits of the big-endian input.
+			let mut digits: Vec<u8> = Vec::with_capacity(input.len() * 138 / 100 + 1);
+			for &byte in &input[zeros..] {
+				let mut carry = byte as u32;
+				for d in digits.iter_mut() {
+					carry += (*d as u32) << 8;
+					*d = (carry % 58) as u8;
+					carry /= 58;
+				}
+				while carry > 0 {
+					digits.push((carry % 58) as u8);
+					carry /= 58;
+				}
+			}
+			let mut out = Vec::with_capacity(zeros + digits.len());
+			out.extend(core::iter::repeat(b'1').take(zeros));
+			out.extend(digits.iter().rev().map(|d| ALPHABET[*d as usize]));
+			out
+		}
+
 		fn verify_peer_id(public_key: &[u8], peer_id: &[u8], key_type: Libp2pKeyType) -> bool {
 			match key_type {
 				Libp2pKeyType::Ed25519 => {

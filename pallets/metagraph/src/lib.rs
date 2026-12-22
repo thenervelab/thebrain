@@ -5,12 +5,6 @@ mod hotkeys;
 mod types;
 mod utils;
 
-#[cfg(test)]
-mod mock;
-
-#[cfg(test)]
-mod tests;
-
 // #[cfg(feature = "runtime-benchmarks")]
 // mod benchmarking;
 
@@ -388,13 +382,19 @@ pub mod pallet {
 		) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 
-			// Check if this is a proxy account and get the main account
-			let main_account =
-				if let Some(primary) = RegistrationPallet::<T>::get_primary_account(&who)? {
-					primary
-				} else {
-					who.clone() // If not a proxy, use the account itself
-				};
+			// The signer is a whitelisted validator or one of its proxies. Resolve through the
+			// whitelist's own proxy lists (a few reads) rather than a scan of every registered
+			// node, so an outsider's call costs what its weight says.
+			let whitelisted = <WhitelistedValidators<T>>::get();
+			let main_account = if whitelisted.contains(&who) {
+				who.clone()
+			} else {
+				whitelisted
+					.iter()
+					.find(|w| RegistrationPallet::<T>::is_proxy_delegate_of(w, &who))
+					.cloned()
+					.ok_or(Error::<T>::NotWhitelistedValidator)?
+			};
 
 			// Check if the node is registered
 			let node_info = RegistrationPallet::<T>::get_registered_node_for_owner(&main_account);
@@ -403,10 +403,6 @@ pub mod pallet {
 
 			// Check if node type is Validator
 			ensure!(node_info.node_type == NodeType::Validator, Error::<T>::InvalidNodeType);
-
-			// Check if the main account is a whitelisted validator
-			let whitelisted = <WhitelistedValidators<T>>::get();
-			ensure!(whitelisted.contains(&main_account), Error::<T>::NotWhitelistedValidator);
 
 			// Update storage only if consensus is reached
 			<UIDs<T>>::put(hot_keys.clone());

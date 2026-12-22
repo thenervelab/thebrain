@@ -26,6 +26,7 @@ sysinfo = { workspace = true }
 
 # Substrate
 sc-client-api = { workspace = true }
+sc-rpc-api = { workspace = true }
 sc-utils = { workspace = true }
 sp-api = { workspace = true, features = ["std"] }
 sp-block-builder = { workspace = true, features = ["std"] }
