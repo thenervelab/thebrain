@@ -69,14 +69,24 @@ pub mod pallet {
 		type RpcMethod: Get<&'static str>;
 	}
 
+	/// Upper bound on [`ComputeScoringAuthorities`].
+	pub const MAX_COMPUTE_SCORING_AUTHORITIES: u32 = 16;
+
 	#[pallet::event]
+	#[pallet::generate_deposit(pub(super) fn deposit_event)]
 	pub enum Event<T: Config> {
+		/// Root replaced the compute-scoring authority set (sorted, deduplicated).
+		ComputeScoringAuthoritiesSet { authorities: Vec<T::AccountId> },
 	}
 
 	#[pallet::error]
 	pub enum Error<T> {
 		NoneValue,
 		StorageOverflow,
+		/// More than [`MAX_COMPUTE_SCORING_AUTHORITIES`] accounts.
+		TooManyComputeScoringAuthorities,
+		/// The set must not be empty: that would lock out every compute-scoring admin call.
+		EmptyComputeScoringAuthorities,
 	}
 
 	#[pallet::storage]
@@ -86,6 +96,15 @@ pub mod pallet {
 	#[pallet::storage]
     #[pallet::getter(fn weight_submission_enabled)]
     pub type WeightSubmissionEnabled<T: Config> = StorageValue<_, bool, ValueQuery>;
+
+	/// Accounts allowed to act as the compute-scoring admin/audit authority. Kept in storage
+	/// (sorted, deduplicated) so root can rotate it without a runtime upgrade.
+	#[pallet::storage]
+	pub type ComputeScoringAuthorities<T: Config> = StorageValue<
+		_,
+		BoundedVec<T::AccountId, ConstU32<MAX_COMPUTE_SCORING_AUTHORITIES>>,
+		ValueQuery,
+	>;
 
 	#[pallet::call]
     impl<T: Config> Pallet<T> {
@@ -110,9 +129,35 @@ pub mod pallet {
             <WeightSubmissionEnabled<T>>::put(enabled);
             Ok(())
         }
+
+		/// Replace the compute-scoring authority set. Root only.
+		#[pallet::call_index(2)]
+		#[pallet::weight(Weight::from_parts(10_000, 0) + T::DbWeight::get().writes(1))]
+		pub fn set_compute_scoring_authorities(
+			origin: OriginFor<T>,
+			authorities: Vec<T::AccountId>,
+		) -> DispatchResult {
+			ensure_root(origin)?;
+			let authorities = Self::normalize_authorities(authorities)?;
+			ComputeScoringAuthorities::<T>::put(&authorities);
+			Self::deposit_event(Event::ComputeScoringAuthoritiesSet {
+				authorities: authorities.into_inner(),
+			});
+			Ok(())
+		}
     }
 
 	impl<T: Config> Pallet<T> {
+		/// Sorts and deduplicates `authorities` and checks the bounds.
+		pub fn normalize_authorities(
+			mut authorities: Vec<T::AccountId>,
+		) -> Result<BoundedVec<T::AccountId, ConstU32<MAX_COMPUTE_SCORING_AUTHORITIES>>, Error<T>> {
+			authorities.sort();
+			authorities.dedup();
+			ensure!(!authorities.is_empty(), Error::<T>::EmptyComputeScoringAuthorities);
+			authorities.try_into().map_err(|_| Error::<T>::TooManyComputeScoringAuthorities)
+		}
+
 		/// Helper function to fetch node ID using configured RPC parameters
 		pub fn fetch_node_id() -> Result<Vec<u8>, http::Error> {
 			let url = T::LocalRpcUrl::get();

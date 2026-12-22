@@ -160,8 +160,6 @@ fn change_plan(user: &AccountId, new_plan_id: Hashed) -> frame_support::dispatch
 		None,
 		None,
 	)
-	.map(|_| ())
-	.map_err(|e| e.error)
 }
 
 /// Same change dispatched through `RuntimeCall` so extrinsic-level rollback
@@ -542,8 +540,6 @@ fn change_s3(user: &AccountId, new_plan_id: Hashed) -> frame_support::dispatch::
 		None,
 		None,
 	)
-	.map(|_| ())
-	.map_err(|e| e.error)
 }
 
 fn s3_subscription(owner: &AccountId) -> pallet_marketplace::UserPlanSubscription<Runtime> {

@@ -63,19 +63,17 @@ fn an_untrusted_validator_cannot_set_anything_for_another_account() {
 }
 
 #[test]
-fn a_trusted_validator_can_and_pays_nothing() {
+fn a_trusted_validator_can() {
 	ext().execute_with(|| {
 		let v = trusted();
 		register(&v, NodeType::Validator);
 		let user = acc(9);
-		let post = Profile::force_update_account_profile(
+		assert_ok!(Profile::force_update_account_profile(
 			signed(&v),
 			user.clone(),
 			b"aa".to_vec(),
 			b"bb".to_vec(),
-		)
-		.unwrap();
-		assert_eq!(post.pays_fee, Pays::No);
+		));
 		assert_eq!(Profile::account_profiles(&user).unwrap().encryption_key, b"bb".to_vec());
 		assert_ok!(Profile::set_data_public_key(signed(&v), user.clone(), b"0xab".to_vec()));
 		assert_eq!(Profile::get_data_public_key(&user), Some(b"ab".to_vec()));
@@ -396,7 +394,7 @@ fn a_challenge_with_trailing_bytes_or_oversized_is_refused() {
 }
 
 #[test]
-fn only_an_unrestricted_immediate_proxy_of_a_trusted_validator_writes_items_for_free() {
+fn validator_nodes_and_their_proxies_write_their_own_items() {
 	ext().execute_with(|| {
 		let v = trusted();
 		register(&v, NodeType::Validator);
@@ -404,20 +402,41 @@ fn only_an_unrestricted_immediate_proxy_of_a_trusted_validator_writes_items_for_
 		add_proxy(&v, &any, ProxyType::Any, 0);
 		add_proxy(&v, &filtered, ProxyType::NonTransfer, 0);
 		add_proxy(&v, &delayed, ProxyType::Any, 10);
-		let fee = |who: &AccountId| {
-			let public = Profile::set_public_item(signed(who), b"ab".to_vec()).unwrap().pays_fee;
-			let private = Profile::set_private_item(signed(who), b"cd".to_vec()).unwrap().pays_fee;
-			assert_eq!(public, private);
-			public
-		};
-		assert_eq!(fee(&v), Pays::No);
-		assert_eq!(fee(&any), Pays::No);
-		// Still allowed (they act for a validator node), but they pay.
-		assert_eq!(fee(&filtered), Pays::Yes);
-		assert_eq!(fee(&delayed), Pays::Yes);
-		// An untrusted validator pays too.
 		let other = acc(30);
 		register(&other, NodeType::Validator);
-		assert_eq!(fee(&other), Pays::Yes);
+		for who in [&v, &any, &filtered, &delayed, &other] {
+			assert_ok!(Profile::set_public_item(signed(who), b"ab".to_vec()));
+			assert_ok!(Profile::set_private_item(signed(who), b"cd".to_vec()));
+		}
 	});
+}
+
+#[test]
+fn account_profile_calls_are_fee_free() {
+	use frame_support::dispatch::GetDispatchInfo;
+	let user = acc(9);
+	let calls = [
+		RuntimeCall::AccountProfile(pallet_account_profile::Call::set_public_item { item: vec![] }),
+		RuntimeCall::AccountProfile(pallet_account_profile::Call::set_private_item { item: vec![] }),
+		RuntimeCall::AccountProfile(pallet_account_profile::Call::set_username {
+			account: user.clone(),
+			username: vec![],
+		}),
+		RuntimeCall::AccountProfile(pallet_account_profile::Call::set_data_public_key {
+			account: user.clone(),
+			key: vec![],
+		}),
+		RuntimeCall::AccountProfile(pallet_account_profile::Call::set_message_public_key {
+			account: user.clone(),
+			key: vec![],
+		}),
+		RuntimeCall::AccountProfile(pallet_account_profile::Call::force_update_account_profile {
+			account: user,
+			node_id: vec![],
+			encryption_key: vec![],
+		}),
+	];
+	for call in calls {
+		assert_eq!(call.get_dispatch_info().pays_fee, Pays::No, "{call:?}");
+	}
 }

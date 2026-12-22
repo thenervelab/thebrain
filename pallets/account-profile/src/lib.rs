@@ -1,24 +1,6 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
-#[cfg(test)]
-mod mock;
-
-#[cfg(test)]
-mod tests;
-
 pub use pallet::*;
-/// HIP-01: any SN75 permit holder can register a `Validator` node, so a node type check alone is
-/// not trust. A validator-gated call is refunded only for the Hippius-operated validators
-/// ([`pallet_utils::TRUSTED_VALIDATORS`]), checking both the signer and the account it acts for.
-pub fn validator_fee(who: &impl codec::Encode, main_account: &impl codec::Encode) -> frame_support::dispatch::Pays {
-	if pallet_utils::is_trusted_validator(who) || pallet_utils::is_trusted_validator(main_account) {
-		frame_support::dispatch::Pays::No
-	} else {
-		frame_support::dispatch::Pays::Yes
-	}
-}
-
-
 /// Largest encryption key the pallet stores, in bytes, as submitted (raw or hex). Leaves room for
 /// a hex-encoded hybrid post-quantum key (X25519 + ML-KEM-768 is 1216 bytes raw, 2432 as hex).
 pub const MAX_ENCRYPTION_KEY_LEN: usize = 4096;
@@ -198,12 +180,12 @@ pub mod pallet {
 	impl<T: Config> Pallet<T> {
 		/// Set a hex-encoded string in the public storage
 		#[pallet::call_index(0)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::No))]
 		pub fn set_public_item(origin: OriginFor<T>, item: Vec<u8>) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 			ensure!(!item.is_empty() && item.len() <= crate::MAX_ITEM_LEN, Error::<T>::InvalidItemLength);
 
-			let fee = Self::ensure_validator_node(&who)?;
+			Self::ensure_validator_node(&who)?;
 			// Strip "0x" prefix if present
 			let stripped_item = Self::strip_prefix(item.clone());
 
@@ -217,17 +199,17 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::PublicItemSet(who.clone(), stripped_item));
-			Ok(fee.into())
+			Ok(().into())
 		}
 
 		/// Set a hex-encoded string in the private storage
 		#[pallet::call_index(1)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::No))]
 		pub fn set_private_item(origin: OriginFor<T>, item: Vec<u8>) -> DispatchResultWithPostInfo {
 			let who = ensure_signed(origin)?;
 			ensure!(!item.is_empty() && item.len() <= crate::MAX_ITEM_LEN, Error::<T>::InvalidItemLength);
 
-			let fee = Self::ensure_validator_node(&who)?;
+			Self::ensure_validator_node(&who)?;
 
 			// Strip "0x" prefix if present
 			let stripped_item = Self::strip_prefix(item.clone());
@@ -242,12 +224,12 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::PrivateItemSet(who.clone(), stripped_item));
-			Ok(fee.into())
+			Ok(().into())
 		}
 
 		/// Set a unique username for the user
 		#[pallet::call_index(2)]
-		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::No))]
 		pub fn set_username(
 			origin: OriginFor<T>,
 			account: T::AccountId,
@@ -255,7 +237,7 @@ pub mod pallet {
 		) -> DispatchResultWithPostInfo {
 			// A Validator node owner (or its proxy) may name itself, as before, e.g. through
 			// the EVM precompile. Naming any other account takes a key admin.
-			let pays = match ensure_signed(origin.clone()) {
+			match ensure_signed(origin.clone()) {
 				Ok(who) if who == account => Self::ensure_validator_node(&who)?,
 				_ => Self::ensure_key_admin(origin)?,
 			};
@@ -283,18 +265,18 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::UsernameSet(account, username));
-			Ok(pays.into())
+			Ok(().into())
 		}
 
 		/// Set the Data Public Key for an account
 		#[pallet::call_index(3)]
-		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::No))]
 		pub fn set_data_public_key(
 			origin: OriginFor<T>,
 			account: T::AccountId,
 			key: Vec<u8>,
 		) -> DispatchResultWithPostInfo {
-			let pays = Self::ensure_key_admin(origin)?;
+			Self::ensure_key_admin(origin)?;
 
 			// Strip "0x" prefix if present
 			let stripped_key = Self::strip_prefix(key.clone());
@@ -310,17 +292,17 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::DataPublicKeySet(account));
-			Ok(pays.into())
+			Ok(().into())
 		}
 
 		#[pallet::call_index(4)]
-		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::No))]
 		pub fn set_message_public_key(
 			origin: OriginFor<T>,
 			account: T::AccountId,
 			key: Vec<u8>,
 		) -> DispatchResultWithPostInfo {
-			let pays = Self::ensure_key_admin(origin)?;
+			Self::ensure_key_admin(origin)?;
 
 			// Strip "0x" prefix if present
 			let stripped_key = Self::strip_prefix(key.clone());
@@ -336,19 +318,19 @@ pub mod pallet {
 
 			// Emit an event
 			Self::deposit_event(Event::MessagePublicKeySet(account));
-			Ok(pays.into())
+			Ok(().into())
 		}
 
 		/// Update the account profile for the user.
 		#[pallet::call_index(5)]
-		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::key_admin_weight::<T>(), Pays::No))]
 		pub fn force_update_account_profile(
 			origin: OriginFor<T>,
 			account: T::AccountId,
 			node_id: Vec<u8>,
 			encryption_key: Vec<u8>,
 		) -> DispatchResultWithPostInfo {
-			let pays = Self::ensure_key_admin(origin)?;
+			Self::ensure_key_admin(origin)?;
 			Self::ensure_key_len(&encryption_key)?;
 			Self::ensure_node_id_len(&node_id)?;
 
@@ -358,11 +340,11 @@ pub mod pallet {
 
 			// Emit an event (optional)
 			Self::deposit_event(Event::AccountProfileUpdated(account));
-			Ok(pays.into())
+			Ok(().into())
 		}
 
 		#[pallet::call_index(6)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::No))]
 		pub fn set_account_profile(
 			origin: OriginFor<T>,
 			node_id: Vec<u8>,
@@ -462,10 +444,10 @@ pub mod pallet {
 		/// ([`pallet_utils::TRUSTED_VALIDATORS`], directly or through its proxy) that is also
 		/// registered as a `Validator` node. An encryption key set here decides who can read data
 		/// encrypted to that account, so a node type check alone (open to any SN75 permit holder
-		/// since HIP-01) is not enough. Returns the fee to charge on success.
-		fn ensure_key_admin(origin: OriginFor<T>) -> Result<Pays, DispatchError> {
+		/// since HIP-01) is not enough.
+		fn ensure_key_admin(origin: OriginFor<T>) -> DispatchResult {
 			let Some(who) = ensure_signed_or_root(origin)? else {
-				return Ok(Pays::No);
+				return Ok(());
 			};
 			// The trusted validator `who` acts as: itself, or one it holds an unrestricted proxy of.
 			// Checked against each trusted validator's own proxy list, not a reverse lookup that
@@ -488,7 +470,7 @@ pub mod pallet {
 				node_info.node_type == pallet_registration::NodeType::Validator,
 				Error::<T>::InvalidNodeType
 			);
-			Ok(crate::validator_fee(&who, &main_account))
+			Ok(())
 		}
 
 		fn ensure_key_len(key: &[u8]) -> DispatchResult {
@@ -536,8 +518,8 @@ pub mod pallet {
 		}
 
 		/// `who` (or the main account it is a proxy of) owns a registered Validator node. For
-		/// calls that write `who`'s own items or username. Returns the fee: see [`Self::own_call_fee`].
-		fn ensure_validator_node(who: &T::AccountId) -> Result<Pays, DispatchError> {
+		/// calls that write `who`'s own items or username.
+		fn ensure_validator_node(who: &T::AccountId) -> DispatchResult {
 			let main_account = pallet_arion::Pallet::<T>::get_primary_account(who)?
 				.unwrap_or_else(|| who.clone());
 			let node_info =
@@ -547,24 +529,7 @@ pub mod pallet {
 				node_info.node_type == pallet_registration::NodeType::Validator,
 				Error::<T>::InvalidNodeType
 			);
-			Ok(Self::own_call_fee(who, &main_account))
-		}
-
-		/// The fee for a call `who` makes for itself, where `main_account` is the account
-		/// `get_primary_account` found for it (any proxy type, any delay). Refunded only if `who`
-		/// is a trusted validator, or holds an unrestricted, undelayed proxy of the trusted
-		/// validator `main_account` (the rule [`Self::ensure_key_admin`] uses): being listed as
-		/// some delegate of a trusted validator is not enough.
-		fn own_call_fee(who: &T::AccountId, main_account: &T::AccountId) -> Pays {
-			if pallet_utils::is_trusted_validator(who)
-				|| (main_account != who
-					&& pallet_utils::is_trusted_validator(main_account)
-					&& Self::is_unrestricted_proxy(main_account, who))
-			{
-				Pays::No
-			} else {
-				Pays::Yes
-			}
+			Ok(())
 		}
 
 		/// `who` owns a registered node of type Validator.
