@@ -55,7 +55,7 @@ pub mod pallet {
 	use crate::weights::WeightInfo;
 	use frame_support::{pallet_prelude::*, traits::Randomness};
 	use frame_system::{
-		offchain::{AppCrypto, SendTransactionTypes},
+		offchain::{AppCrypto, CreateSignedTransaction, SendSignedTransaction, SendTransactionTypes, Signer},
 		pallet_prelude::*,
 	};
 	use num_traits::float::FloatCore;
@@ -86,6 +86,7 @@ pub mod pallet {
 		+ pallet_marketplace::Config
 		+ pallet_timestamp::Config
 		+ SendTransactionTypes<Call<Self>>
+		+ CreateSignedTransaction<Call<Self>>
 		+ frame_system::offchain::SigningTypes
 		+ pallet_credits::Config
 		+ pallet_balances::Config
@@ -877,9 +878,11 @@ pub mod pallet {
 			recent_downtime_hours: u32,
 			block_number: BlockNumberFor<T>,
 		) -> Result<(), &'static str> {
-			// Call fn to get Signed Hex
-			let hex_result = Self::get_hex_for_submit_metrics(
-				node_id,
+			// Signed by the runtime (`CreateSignedTransaction`), which signs with the account's
+			// PQ key once it is bound; the old RPC signer only knew sr25519.
+			let block_number: u32 = block_number.try_into().unwrap_or(0);
+			Self::send_signed(|| Call::metrics_data_update {
+				node_id: node_id.clone(),
 				storage_proof_time_ms,
 				latency_ms,
 				peer_count,
@@ -891,19 +894,20 @@ pub mod pallet {
 				consecutive_reliable_days,
 				recent_downtime_hours,
 				block_number,
-			)
+			})
 			.map_err(|e| {
-				log::error!("❌ Failed to get signed metrics hex: {:?}", e);
-				"Failed to get signed metrics hex"
-			})?;
+				log::error!("❌ Failed to submit the extrinsic for metrics: {}", e);
+				"Failed to submit the extrinsic for metrics"
+			})
+		}
 
-			let local_rpc_url = <T as pallet::Config>::LocalRpcUrl::get();
-			// Now use the hex_result in the function
-			UtilsPallet::<T>::submit_to_chain(&local_rpc_url, &hex_result).map_err(|e| {
-				log::error!("❌ Failed to submit the extrinsic for hardware info: {:?}", e);
-				"Failed to submit the extrinsic for hardware info"
-			})?;
-			Ok(())
+		/// Signs `call` with the node's `hips` key and submits it from the offchain worker.
+		fn send_signed(call: impl Fn() -> Call<T>) -> Result<(), &'static str> {
+			match Signer::<T, <T as Config>::AuthorityId>::any_account().send_signed_transaction(|_| call()) {
+				Some((_, Ok(()))) => Ok(()),
+				Some((_, Err(()))) => Err("signing or submitting failed (a PQ-bound account needs its PQ key on this node)"),
+				None => Err("no hips key in the keystore"),
+			}
 		}
 
 		// update_block_time_update
@@ -913,24 +917,14 @@ pub mod pallet {
 		) -> Result<(), &'static str> {
 			match Self::fetch_hardware_info(node_type.clone()) {
 				Ok(hardware_info) => {
-					// Call fn to get Signed Hex
-					let hex_result = Self::get_hex_for_submit_hardware(node_id, hardware_info)
-						.map_err(|e| {
-							log::error!("❌ Failed to get signed weight hex: {:?}", e);
-							"Failed to get signed weight hex"
-						})?;
-
-					let local_rpc_url = <T as pallet::Config>::LocalRpcUrl::get();
-					// Now use the hex_result in the function
-					UtilsPallet::<T>::submit_to_chain(&local_rpc_url, &hex_result).map_err(
-						|e| {
-							log::error!(
-								"❌ Failed to submit the extrinsic for hardware info: {:?}",
-								e
-							);
-							"Failed to submit the extrinsic for hardware info"
-						},
-					)?;
+					Self::send_signed(|| Call::add_hardware_info {
+						node_id: node_id.clone(),
+						system_info: hardware_info.clone(),
+					})
+					.map_err(|e| {
+						log::error!("❌ Failed to submit the extrinsic for hardware info: {}", e);
+						"Failed to submit the extrinsic for hardware info"
+					})?;
 
 					log::info!("✅ Successfully submitted the signed extrinsic for hardware info");
 					Ok(())
@@ -1331,205 +1325,6 @@ pub mod pallet {
 					))
 					.collect::<Vec<_>>().join(", ")
 			)
-		}
-
-		pub fn get_hex_for_submit_metrics(
-			node_id: Vec<u8>,
-			storage_proof_time_ms: u32,
-			latency_ms: u32,
-			peer_count: u32,
-			failed_challenges_count: u32,
-			successful_challenges: u32,
-			total_challenges: u32,
-			uptime_minutes: u32,
-			total_minutes: u32,
-			consecutive_reliable_days: u32,
-			recent_downtime_hours: u32,
-			block_number: BlockNumberFor<T>,
-		) -> Result<String, http::Error> {
-			let local_default_spec_version = <T as pallet::Config>::LocalDefaultSpecVersion::get();
-			let local_default_genesis_hash = <T as pallet::Config>::LocalDefaultGenesisHash::get();
-			let local_rpc_url = <T as pallet::Config>::LocalRpcUrl::get();
-
-			// Convert node_id to a comma-separated string of numbers
-			let node_id_string =
-				node_id.iter().map(|&b| b.to_string()).collect::<Vec<_>>().join(", ");
-			let block_number_updated: u32 = block_number.try_into().unwrap_or(0);
-
-			let rpc_payload = format!(
-				r#"{{
-					"jsonrpc": "2.0",
-					"method": "submit_metrics",
-					"params": [{{
-						"node_id": [{}],
-						"storage_proof_time_ms": {},
-						"latency_ms": {},
-						"peer_count": {},
-						"failed_challenges_count": {},
-						"successful_challenges": {},
-						"total_challenges": {},
-						"uptime_minutes": {},
-						"total_minutes": {},
-						"consecutive_reliable_days": {},
-						"recent_downtime_hours": {},
-						"block_number": {},
-						"default_spec_version": {},
-						"default_genesis_hash": "{}",
-						"local_rpc_url": "{}"
-					}}],
-					"id": 1
-				}}"#,
-				node_id_string,
-				storage_proof_time_ms,
-				latency_ms,
-				peer_count,
-				failed_challenges_count,
-				successful_challenges,
-				total_challenges,
-				uptime_minutes,
-				total_minutes,
-				consecutive_reliable_days,
-				recent_downtime_hours,
-				block_number_updated,
-				local_default_spec_version,
-				local_default_genesis_hash,
-				local_rpc_url
-			);
-
-			// Convert the JSON value to a string
-			let rpc_payload_string = rpc_payload.to_string();
-
-			let deadline = sp_io::offchain::timestamp().add(Duration::from_millis(2_000));
-
-			let body = vec![rpc_payload_string];
-			let request = sp_runtime::offchain::http::Request::post(local_rpc_url, body);
-
-			let pending = request
-				.add_header("Content-Type", "application/json")
-				.deadline(deadline)
-				.send()
-				.map_err(|err| {
-					log::error!("❌ Error making Request: {:?}", err);
-					sp_runtime::offchain::http::Error::IoError
-				})?;
-
-			let response = pending.try_wait(deadline).map_err(|err| {
-				log::error!("❌ Error getting Response: {:?}", err);
-				sp_runtime::offchain::http::Error::DeadlineReached
-			})??;
-
-			if response.code != 200 {
-				log::error!("❌ RPC call failed with status code: {}", response.code);
-				return Err(http::Error::Unknown);
-			}
-
-			let body = response.body().collect::<Vec<u8>>();
-			let body_str = sp_std::str::from_utf8(&body).map_err(|_| {
-				log::error!("❌ Response body is not valid UTF-8");
-				http::Error::Unknown
-			})?;
-
-			// Parse the JSON response
-			let json_response: Value = serde_json::from_str(body_str).map_err(|_| {
-				log::error!("❌ Failed to parse JSON response");
-				http::Error::Unknown
-			})?;
-
-			// Extract the hex string from the result field
-			let hex_result = json_response
-				.get("result")
-				.and_then(Value::as_str) // Get the result as a string
-				.ok_or_else(|| {
-					log::error!("❌ 'result' field not found in response");
-					http::Error::Unknown
-				})?;
-
-			// Return the hex string
-			Ok(hex_result.to_string())
-		}
-
-		pub fn get_hex_for_submit_hardware(
-			node_id: Vec<u8>,
-			system_info: SystemInfo,
-		) -> Result<String, http::Error> {
-			let local_default_spec_version = <T as pallet::Config>::LocalDefaultSpecVersion::get();
-			let local_default_genesis_hash = <T as pallet::Config>::LocalDefaultGenesisHash::get();
-			let local_rpc_url = <T as pallet::Config>::LocalRpcUrl::get();
-
-			// Convert node_id to a comma-separated string of numbers
-			let node_id_string =
-				node_id.iter().map(|&b| b.to_string()).collect::<Vec<_>>().join(", ");
-
-			let rpc_payload = format!(
-				r#"{{
-					"jsonrpc": "2.0",
-					"method": "submit_hardware",
-					"params": [{{
-						"node_id": [{}],
-						"system_info": {},
-						"default_spec_version": {},
-						"default_genesis_hash": "{}",
-						"local_rpc_url": "{}"
-					}}],
-					"id": 1
-				}}"#,
-				node_id_string,
-				Self::system_info_to_json_string(&system_info),
-				local_default_spec_version,
-				local_default_genesis_hash,
-				local_rpc_url
-			);
-
-			// Convert the JSON value to a string
-			let rpc_payload_string = rpc_payload.to_string();
-
-			let deadline = sp_io::offchain::timestamp().add(Duration::from_millis(2_000));
-
-			let body = vec![rpc_payload_string];
-			let request = sp_runtime::offchain::http::Request::post(local_rpc_url, body);
-
-			let pending = request
-				.add_header("Content-Type", "application/json")
-				.deadline(deadline)
-				.send()
-				.map_err(|err| {
-					log::error!("❌ Error making Request: {:?}", err);
-					sp_runtime::offchain::http::Error::IoError
-				})?;
-
-			let response = pending.try_wait(deadline).map_err(|err| {
-				log::error!("❌ Error getting Response: {:?}", err);
-				sp_runtime::offchain::http::Error::DeadlineReached
-			})??;
-
-			if response.code != 200 {
-				log::error!("❌ RPC call failed with status code: {}", response.code);
-				return Err(http::Error::Unknown);
-			}
-
-			let body = response.body().collect::<Vec<u8>>();
-			let body_str = sp_std::str::from_utf8(&body).map_err(|_| {
-				log::error!("❌ Response body is not valid UTF-8");
-				http::Error::Unknown
-			})?;
-
-			// Parse the JSON response
-			let json_response: Value = serde_json::from_str(body_str).map_err(|_| {
-				log::error!("❌ Failed to parse JSON response");
-				http::Error::Unknown
-			})?;
-
-			// Extract the hex string from the result field
-			let hex_result = json_response
-				.get("result")
-				.and_then(Value::as_str) // Get the result as a string
-				.ok_or_else(|| {
-					log::error!("❌ 'result' field not found in response");
-					http::Error::Unknown
-				})?;
-
-			// Return the hex string
-			Ok(hex_result.to_string())
 		}
 
 		fn apply_consensus() {

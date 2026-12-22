@@ -1,0 +1,32 @@
+[package]
+name = "hippius-pq-cli"
+version = "0.1.0"
+edition = "2021"
+authors = ["The Nerve Lab"]
+description = "Bind ML-DSA-65 keys and send post-quantum signed transactions on Hippius"
+
+[[bin]]
+name = "hippius-pq"
+path = "src/main.rs"
+
+[dependencies]
+hippius-mainnet-runtime = { workspace = true, features = ["std"] }
+pallet-pq-keys = { workspace = true, features = ["std"] }
+pallet-balances = { workspace = true, features = ["std"] }
+pallet-proxy = { workspace = true, features = ["std"] }
+pallet-transaction-payment = { workspace = true, features = ["std"] }
+frame-metadata-hash-extension = { workspace = true, features = ["std"] }
+frame-system = { workspace = true, features = ["std"] }
+sp-core = { workspace = true, features = ["std"] }
+sp-runtime = { workspace = true, features = ["std"] }
+codec = { workspace = true, features = ["std"] }
+fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65", "default-rng"] }
+clap = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+jsonrpsee = { workspace = true, features = ["http-client"] }
+serde_json = { workspace = true, features = ["std"] }
+hex = { workspace = true, features = ["std"] }
+# Not used directly. jsonrpsee's http-client pulls in rustls-platform-verifier 0.3, whose
+# Linux code needs `std::error::Error` on rustls-webpki 0.102's error type, and nothing
+# else in the tree turns 0.102's `std` feature on (rustls itself now uses 0.103).
+rustls-webpki = { version = "0.102", default-features = false, features = ["std"] }
