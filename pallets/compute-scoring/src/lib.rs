@@ -139,9 +139,9 @@ pub mod pallet {
         fn is_registered_family(family: &AccountId) -> bool;
         /// `force_deregister_child` gate: `true` iff the runtime
         /// considers `owner` a registered owner whose primary node
-        /// has type `Validator` (only validators can force-
-        /// deregister others' children, per the upstream
-        /// `pallet-registration` model). Returns `false` for any
+        /// has type `Validator` and is one of
+        /// `pallet_utils::TRUSTED_VALIDATORS` (only they can force-
+        /// deregister others' children). Returns `false` for any
         /// non-validator owner OR if `owner` has no registered
         /// node at all.
         fn owner_has_validator_node(owner: &AccountId) -> bool;
@@ -169,10 +169,13 @@ pub mod pallet {
             pallet_registration::Pallet::<T>::is_owner_node_registered(family)
         }
         fn owner_has_validator_node(owner: &T::AccountId) -> bool {
-            match pallet_registration::Pallet::<T>::get_registered_node_for_owner(owner) {
-                Some(info) => info.node_type == pallet_registration::NodeType::Validator,
-                None => false,
-            }
+            // Force-deregistering another family's child is for the Hippius-operated
+            // validators only, whatever node type other accounts hold.
+            pallet_utils::is_trusted_validator(owner)
+                && match pallet_registration::Pallet::<T>::get_registered_node_for_owner(owner) {
+                    Some(info) => info.node_type == pallet_registration::NodeType::Validator,
+                    None => false,
+                }
         }
     }
 

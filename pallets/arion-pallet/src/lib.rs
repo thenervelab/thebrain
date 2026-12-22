@@ -1626,6 +1626,9 @@ pub mod pallet {
 		FreeChildSlotsPerFamilyTooLarge,
 		/// Batch/staleness parameters for `prune_stale_node_weights` are out of bounds.
 		InvalidNodeWeightPruneBatch,
+		/// Only the Hippius-operated validators ([`pallet_utils::TRUSTED_VALIDATORS`]) may change
+		/// another account's rows.
+		NotTrustedValidator,
 	}
 
 	impl<T: Config> Pallet<T> {
@@ -3071,6 +3074,10 @@ pub mod pallet {
 				vali_node_info.node_type == pallet_registration::NodeType::Validator,
 				Error::<T>::InvalidNodeType
 			);
+			ensure!(
+				pallet_utils::is_trusted_validator(&main_account),
+				Error::<T>::NotTrustedValidator
+			);
 
 			let mut reg =
 				ChildRegistrations::<T>::get(&child).ok_or(Error::<T>::ChildNotRegistered)?;
@@ -3574,6 +3581,10 @@ pub mod pallet {
 				node_info.node_type == pallet_registration::NodeType::Validator,
 				Error::<T>::InvalidNodeType
 			);
+			ensure!(
+				pallet_utils::is_trusted_validator(&main_account),
+				Error::<T>::NotTrustedValidator
+			);
 
 			// Update the user's total file size
 			UserTotalFilesSize::<T>::mutate(&account_id, |size| {
@@ -3620,6 +3631,10 @@ pub mod pallet {
 			ensure!(
 				node_info.node_type == pallet_registration::NodeType::Validator,
 				Error::<T>::InvalidNodeType
+			);
+			ensure!(
+				pallet_utils::is_trusted_validator(&main_account),
+				Error::<T>::NotTrustedValidator
 			);
 
 			for u in updates {

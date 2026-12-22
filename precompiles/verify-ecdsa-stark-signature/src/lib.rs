@@ -90,7 +90,10 @@ impl<Runtime: pallet_evm::Config> EcdsaStarkPrecompile<Runtime> {
 
 		let s = convert_stark_scalar(&s);
 
-		let is_confirmed = starknet_crypto::verify(&public_key, &msg, &r, &s).is_ok();
+		// `verify` returns `Ok(false)` for a well-formed signature that doesn't match, and `Err`
+		// only for out-of-range inputs, so only `Ok(true)` counts as verified.
+		let is_confirmed =
+			matches!(starknet_crypto::verify(&public_key, &msg, &r, &s), Ok(true));
 
 		log::trace!(
 			target: "Ecdsa-Stark-Precompile",

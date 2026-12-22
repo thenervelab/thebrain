@@ -11,6 +11,7 @@ use rpc_primitives_node_metrics::{
 	UserFile,
 	// UserVmDetails,
 };
+use sc_rpc_api::DenyUnsafe;
 use sp_api::ProvideRuntimeApi;
 use sp_blockchain::HeaderBackend;
 use sp_runtime::traits::Block as BlockT;
@@ -21,12 +22,15 @@ use std::sync::Arc;
 /// Net API implementation.
 pub struct NodeMetricsImpl<B: BlockT, C> {
 	client: Arc<C>,
+	/// IP getters and the all-accounts credits dump are refused when the node denies unsafe
+	/// RPC calls (its RPC listens beyond localhost).
+	deny_unsafe: DenyUnsafe,
 	_phantom_data: std::marker::PhantomData<B>,
 }
 
 impl<B: BlockT, C> NodeMetricsImpl<B, C> {
-	pub fn new(client: Arc<C>) -> Self {
-		Self { client, _phantom_data: Default::default() }
+	pub fn new(client: Arc<C>, deny_unsafe: DenyUnsafe) -> Self {
+		Self { client, deny_unsafe, _phantom_data: Default::default() }
 	}
 }
 
@@ -149,6 +153,7 @@ where
 	// }
 
 	fn get_client_ip(&self, client_id: AccountId32) -> RpcResult<Option<Vec<u8>>> {
+		self.deny_unsafe.check_if_safe()?;
 		let api = self.client.runtime_api();
 		let best_hash = self.client.info().best_hash;
 
@@ -158,6 +163,7 @@ where
 	}
 
 	fn get_hypervisor_ip(&self, hypervisor_id: Vec<u8>) -> RpcResult<Option<Vec<u8>>> {
+		self.deny_unsafe.check_if_safe()?;
 		let api = self.client.runtime_api();
 		let best_hash = self.client.info().best_hash;
 
@@ -167,6 +173,7 @@ where
 	}
 
 	fn get_vm_ip(&self, vm_id: Vec<u8>) -> RpcResult<Option<Vec<u8>>> {
+		self.deny_unsafe.check_if_safe()?;
 		let api = self.client.runtime_api();
 		let best_hash = self.client.info().best_hash;
 
@@ -176,6 +183,7 @@ where
 	}
 
 	fn get_storage_miner_ip(&self, miner_id: Vec<u8>) -> RpcResult<Option<Vec<u8>>> {
+		self.deny_unsafe.check_if_safe()?;
 		let api = self.client.runtime_api();
 		let best_hash = self.client.info().best_hash;
 
@@ -245,6 +253,9 @@ where
 		&self,
 		account: Option<AccountId32>,
 	) -> RpcResult<Vec<(AccountId32, u128)>> {
+		if account.is_none() {
+			self.deny_unsafe.check_if_safe()?;
+		}
 		let api = self.client.runtime_api();
 		let best_hash = self.client.info().best_hash;
 

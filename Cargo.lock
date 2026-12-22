@@ -3984,6 +3984,7 @@ dependencies = [
 name = "hippius-mainnet-runtime"
 version = "2.0.0"
 dependencies = [
+ "ethereum",
  "evm-tracer",
  "fixed",
  "fp-evm",
@@ -6986,6 +6987,7 @@ dependencies = [
  "log",
  "pallet-proxy 37.0.0",
  "pallet-registration",
+ "pallet-utils",
  "parity-scale-codec",
  "payment-math",
  "scale-info",
@@ -7249,6 +7251,7 @@ dependencies = [
  "pallet-proxy 37.0.0",
  "pallet-registration",
  "pallet-timestamp",
+ "pallet-utils",
  "parity-scale-codec",
  "scale-info",
  "sp-core 34.0.0 (git+https://github.com/paritytech/polkadot-sdk?branch=stable2407)",
@@ -10261,6 +10264,7 @@ dependencies = [
  "rpc-primitives-node-metrics",
  "sc-client-api",
  "sc-network",
+ "sc-rpc-api",
  "sc-utils",
  "sp-api",
  "sp-block-builder",
