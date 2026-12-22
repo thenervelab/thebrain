@@ -24,6 +24,7 @@ use sc_client_api::{
 use sc_network::service::traits::NetworkService;
 use sc_network_sync::SyncingService;
 use sc_rpc::SubscriptionTaskExecutor;
+use sc_rpc_api::DenyUnsafe;
 use sc_transaction_pool::{ChainApi, Pool};
 use sc_transaction_pool_api::TransactionPool;
 use sp_api::{CallApiAt, ProvideRuntimeApi};
@@ -127,6 +128,7 @@ impl<C, P, A: ChainApi, CT: Clone, B: BlockT, CIDP: Clone> Clone for EthDeps<C, 
 pub fn create_eth<B, C, BE, P, A, CT, CIDP, EC>(
 	mut io: RpcModule<()>,
 	deps: EthDeps<C, P, A, CT, B, CIDP>,
+	deny_unsafe: DenyUnsafe,
 	subscription_task_executor: SubscriptionTaskExecutor,
 	pubsub_notification_sinks: Arc<
 		fc_mapping_sync::EthereumBlockNotificationSinks<
@@ -266,9 +268,16 @@ where
 		.into_rpc(),
 	)?;
 
+	// Always served: the execution-unit offchain worker reads it over HTTP from this node, and
+	// with `--rpc-external` every caller (localhost included) is denied unsafe calls. Its answer
+	// is what the node publishes on chain anyway; answers are cached so calls stay cheap.
 	io.merge(SystemInfoImpl::new(client.clone()).into_rpc())?;
-	io.merge(DockerRegistryImpl::new(client.clone()).into_rpc())?;
-	io.merge(NodeMetricsImpl::new(client.clone()).into_rpc())?;
+	// Image pulls are for the node's own operator: served only when unsafe calls are allowed
+	// (RPC on localhost, or `--rpc-methods unsafe`).
+	if matches!(deny_unsafe, DenyUnsafe::No) {
+		io.merge(DockerRegistryImpl::new(client.clone()).into_rpc())?;
+	}
+	io.merge(NodeMetricsImpl::new(client.clone(), deny_unsafe).into_rpc())?;
 
 	// Get the keystore
 	io.merge(

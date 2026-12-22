@@ -51,15 +51,6 @@ pub mod crypto {
 
 // #[cfg(feature = "runtime-benchmarks")]
 // mod benchmarking;
-/// Weight for calls that have no benchmark yet. Conservative: a few storage reads and writes plus
-/// some compute, so a block of these calls is bounded by weight as well as by length.
-pub fn unbenchmarked_weight<T: frame_system::Config>() -> frame_support::weights::Weight {
-	use frame_support::traits::Get;
-	T::DbWeight::get()
-		.reads_writes(4, 4)
-		.saturating_add(frame_support::weights::Weight::from_parts(25_000_000, 0))
-}
-
 #[frame_support::pallet]
 pub mod pallet {
 	use super::*;
@@ -1422,7 +1413,7 @@ pub mod pallet {
 	impl<T: Config> Pallet<T> {
 		/// Set the `is_suspended` field for a specific package.
 		#[pallet::call_index(3)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_package_suspension(
 			origin: OriginFor<T>,
 			plan_id: T::Hash,
@@ -1450,7 +1441,7 @@ pub mod pallet {
 
 		/// Sudo function to add a new plan.
 		#[pallet::call_index(6)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn add_new_plan(
 			origin: OriginFor<T>,
 			plan_name: Vec<u8>,
@@ -1508,7 +1499,7 @@ pub mod pallet {
 		/// subscriptions still carry the old price. It finishes in
 		/// `accounts / MaxRepricedAccountsPerBlock` blocks.
 		#[pallet::call_index(32)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn set_plan_price(
 			origin: OriginFor<T>,
 			plan_id: T::Hash,
@@ -1588,7 +1579,7 @@ pub mod pallet {
 		/// wanting current metadata should look the plan up in [`Plans`] by
 		/// `sub.package.id` rather than render the snapshot.
 		#[pallet::call_index(33)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn update_plan(
 			origin: OriginFor<T>,
 			plan_id: T::Hash,
@@ -1657,7 +1648,7 @@ pub mod pallet {
 		/// queue behind a job that can only be retired by a block that reaches
 		/// it, so it is cleared here instead.
 		#[pallet::call_index(34)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn remove_plan(origin: OriginFor<T>, plan_id: T::Hash) -> DispatchResult {
 			// Ensure the caller is sudo
 			ensure_root(origin)?;
@@ -1686,7 +1677,7 @@ pub mod pallet {
 
 		/// Purchase one or more plans using points
 		#[pallet::call_index(7)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn purchase_plan(
 			origin: OriginFor<T>,
 			owner: T::AccountId,
@@ -1695,7 +1686,7 @@ pub mod pallet {
 			selected_image_names: Option<Vec<Option<Vec<u8>>>>,
 			cloud_init_cids: Option<Vec<Option<Vec<u8>>>>,
 			pay_upfront: Option<u128>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 
 			// Check if the caller is a whitelisted caller
@@ -1778,7 +1769,7 @@ pub mod pallet {
 			}
 
 			// If we had any successful purchases, we consider the call successful
-			Ok(Pays::No.into())
+			Ok(())
 		}
 
 		/// Sudo function to set the price per GB-hour of Drive storage.
@@ -1786,7 +1777,7 @@ pub mod pallet {
 		/// Also the rate S3 bills at while no separate one is set — see
 		/// `set_s3_price_per_gb`.
 		#[pallet::call_index(8)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn set_price_per_gb(origin: OriginFor<T>, price: u128) -> DispatchResult {
 			// Ensure the caller is sudo
 			ensure_root(origin)?;
@@ -1810,7 +1801,7 @@ pub mod pallet {
 		/// A price of zero is a real setting, not a reset: it makes S3 free while
 		/// Drive keeps charging. `clear_s3_price_per_gb` is the reset.
 		#[pallet::call_index(35)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn set_s3_price_per_gb(origin: OriginFor<T>, price: u128) -> DispatchResult {
 			ensure_root(origin)?;
 
@@ -1824,7 +1815,7 @@ pub mod pallet {
 		/// Sudo function to drop the separate S3 rate, putting S3 back on the
 		/// Drive price and keeping it there as that price moves.
 		#[pallet::call_index(36)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn clear_s3_price_per_gb(origin: OriginFor<T>) -> DispatchResult {
 			ensure_root(origin)?;
 
@@ -1837,7 +1828,7 @@ pub mod pallet {
 
 		/// Sudo function to set the price per GB for storage
 		#[pallet::call_index(13)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn set_bandwidth_price(origin: OriginFor<T>, price: u128) -> DispatchResult {
 			// Ensure the caller is sudo
 			ensure_root(origin)?;
@@ -1860,7 +1851,7 @@ pub mod pallet {
 			// `PendingSudoRefunds` taken and maybe put back, `SudoKey` read.
 			<<T as pallet_hippocampus::Config>::WeightInfo as pallet_hippocampus::WeightInfo>::request_payment()
 				.saturating_add(T::DbWeight::get().reads_writes(2, 1)),
-			Pays::Yes,
+			Pays::No,
 		))]
 		pub fn retry_pending_sudo_refunds(origin: OriginFor<T>) -> DispatchResult {
 			ensure_root(origin)?;
@@ -1948,11 +1939,11 @@ pub mod pallet {
 
 		/// Set the specific miner request fee
 		#[pallet::call_index(12)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_specific_miner_request_fee(
 			origin: OriginFor<T>,
 			fee: BalanceOf<T>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			// Ensure the caller is an authority
 			let authority = ensure_signed(origin)?;
 
@@ -1972,11 +1963,11 @@ pub mod pallet {
 			// Deposit an event to notify about the fee update
 			Self::deposit_event(Event::<T>::SpecificMinerRequestFeeUpdated { fee });
 
-			Ok(Pays::No.into())
+			Ok(())
 		}
 
 		#[pallet::call_index(14)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn deposit(
 			origin: OriginFor<T>,
 			account: T::AccountId,
@@ -1984,13 +1975,13 @@ pub mod pallet {
 			alpha_amount: u128,
 			freeze_for_chargeback: bool,
 			code: Option<Vec<u8>>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			let authority = ensure_signed(origin)?;
 			CreditsPallet::<T>::ensure_is_authority(&authority)?;
 
 			// Call the existing deposit function
 			Self::do_deposit(account, credit_amount, alpha_amount, freeze_for_chargeback, code)?;
-			Ok(Pays::No.into())
+			Ok(())
 		}
 
 		#[pallet::call_index(15)]
@@ -2007,7 +1998,7 @@ pub mod pallet {
 					0,
 					16u64.saturating_mul(T::MaxBatchesPerBuyer::get() as u64),
 				)),
-			Pays::Yes,
+			Pays::No,
 		))]
 		pub fn chargeback(origin: OriginFor<T>, batch_id: u64) -> DispatchResult {
 			// Ensure the caller is a signed origin (admin check)
@@ -2018,7 +2009,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(16)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn set_sudo_key(origin: OriginFor<T>, new_sudo_key: T::AccountId) -> DispatchResult {
 			// Ensure that the caller is the sudo account
 			ensure_root(origin)?;
@@ -2030,7 +2021,7 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(17)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn sudo_set_storage_operations(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
 			// Ensure the origin is a sudo account
 			ensure_root(origin)?;
@@ -2048,7 +2039,7 @@ pub mod pallet {
 		///
 		/// Can only be called by sudo
 		#[pallet::call_index(18)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn sudo_set_purchase_plan_enabled(
 			origin: OriginFor<T>,
 			enabled: bool,
@@ -2067,7 +2058,7 @@ pub mod pallet {
 
 		/// Root sets the dedicated subscription canceller address.
 		#[pallet::call_index(19)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn sudo_set_whitelist_canceller(
 			origin: OriginFor<T>,
 			account: T::AccountId,
@@ -2085,7 +2076,7 @@ pub mod pallet {
 
 		/// Root removes an account from the subscription canceller list.
 		#[pallet::call_index(20)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn sudo_remove_whitelist_canceller(
 			origin: OriginFor<T>,
 			account: T::AccountId,
@@ -2101,7 +2092,7 @@ pub mod pallet {
 
 		/// Root sets the dedicated subscription canceller address.
 		#[pallet::call_index(21)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn sudo_set_subscription_canceller(
 			origin: OriginFor<T>,
 			account: Option<T::AccountId>,
@@ -2118,22 +2109,21 @@ pub mod pallet {
 		/// - If `subscription_id` is `None`: deletes all storage subscriptions (legacy behavior),
 		///   refunds unused prepaid months.
 		#[pallet::call_index(22)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn cancel_user_subscription(
 			origin: OriginFor<T>,
 			user: T::AccountId,
 			subscription_id: Option<SubscriptionId>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 
 			let allowed = WhitelistedCallers::<T>::get();
 			ensure!(allowed.contains(&who), Error::<T>::WhitelistedCallerNotAuthorized);
 
 			match subscription_id {
-				Some(id) => Self::do_cancel_subscription_by_id(&user, id)?,
-				None => Self::do_delete_storage_subscription_with_refund(&user)?,
+				Some(id) => Self::do_cancel_subscription_by_id(&user, id),
+				None => Self::do_delete_storage_subscription_with_refund(&user),
 			}
-			Ok(Pays::No.into())
 		}
 
 		/// Move a user's active storage subscription onto a different storage plan
@@ -2166,7 +2156,7 @@ pub mod pallet {
 		/// exactly as in `purchase_plan`'s storage branch — they are
 		/// accepted and not written to the subscription.
 		#[pallet::call_index(30)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn change_storage_plan(
 			origin: OriginFor<T>,
 			user: T::AccountId,
@@ -2174,7 +2164,7 @@ pub mod pallet {
 			selected_image_name: Option<Vec<u8>>,
 			location_id: Option<u32>,
 			cloud_init_cid: Option<Vec<u8>>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			Self::dispatch_plan_change(
 				origin,
 				user,
@@ -2183,8 +2173,7 @@ pub mod pallet {
 				selected_image_name,
 				location_id,
 				cloud_init_cid,
-			)?;
-			Ok(Pays::No.into())
+			)
 		}
 
 		/// Move a user's active **S3** subscription onto a different S3 plan.
@@ -2201,7 +2190,7 @@ pub mod pallet {
 		/// active S3 subscription gets `NoActiveSubscription` even when it holds a
 		/// Drive one, because there is nothing on this slot to move.
 		#[pallet::call_index(31)]
-		#[pallet::weight((crate::unbenchmarked_weight::<T>(), Pays::Yes))]
+		#[pallet::weight((0, Pays::No))]
 		pub fn change_s3_plan(
 			origin: OriginFor<T>,
 			user: T::AccountId,
@@ -2209,7 +2198,7 @@ pub mod pallet {
 			selected_image_name: Option<Vec<u8>>,
 			location_id: Option<u32>,
 			cloud_init_cid: Option<Vec<u8>>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			Self::dispatch_plan_change(
 				origin,
 				user,
@@ -2218,14 +2207,13 @@ pub mod pallet {
 				selected_image_name,
 				location_id,
 				cloud_init_cid,
-			)?;
-			Ok(Pays::No.into())
+			)
 		}
 
 		/// Update the total Drive + S3 file size/count for a user.
 		/// Callable only by a registered validator (or its proxy), same rules as arion previously.
 		#[pallet::call_index(24)]
-		#[pallet::weight((Weight::from_parts(100_000, 0), Pays::Yes))]
+		#[pallet::weight((100_000, Pays::No))]
 		pub fn update_user_file_usage(
 			origin: OriginFor<T>,
 			account_id: T::AccountId,
@@ -2233,7 +2221,7 @@ pub mod pallet {
 			drive_file_count: u128,
 			s3_file_size: u128,
 			s3_file_count: u128,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 			let allowed = WhitelistedCallers::<T>::get();
 			ensure!(allowed.contains(&who), Error::<T>::WhitelistedCallerNotAuthorized);
@@ -2251,18 +2239,18 @@ pub mod pallet {
 				s3_count: s3_file_count,
 			});
 
-			Ok(Pays::No.into())
+			Ok(())
 		}
 
 		/// Batch variant of `update_user_file_usage`.
 		///
 		/// Updates multiple users in one call; bounded by `MaxUserFileUsageUpdatesPerCall`.
 		#[pallet::call_index(25)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn update_users_file_usage(
 			origin: OriginFor<T>,
 			updates: Vec<UserBackendFileUsageUpdate<T::AccountId>>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 
 			ensure!(
@@ -2297,11 +2285,11 @@ pub mod pallet {
 				});
 			}
 
-			Ok(Pays::No.into())
+			Ok(())
 		}
 
 		#[pallet::call_index(26)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn set_storage_price_per_miner(origin: OriginFor<T>, price: u128) -> DispatchResult {
 			ensure_root(origin)?;
 			StoragePricePerMiner::<T>::put(price);
@@ -2314,7 +2302,7 @@ pub mod pallet {
 		/// Applies to future purchase and recurring-charge commissions only;
 		/// the buyer-side purchase discount is not affected.
 		#[pallet::call_index(27)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn sudo_set_referral_commission_rate(
 			origin: OriginFor<T>,
 			rate_bps: u32,
@@ -2331,7 +2319,7 @@ pub mod pallet {
 		/// would breach the floor are reduced or skipped; billing and miner
 		/// payments are unaffected.
 		#[pallet::call_index(28)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn sudo_set_referral_bank_floor(origin: OriginFor<T>, floor: u128) -> DispatchResult {
 			ensure_root(origin)?;
 			ReferralBankFloor::<T>::put(floor);
@@ -2349,11 +2337,11 @@ pub mod pallet {
 		/// inside the per-user cooldown window. Skipping keeps retries and backfill sweeps
 		/// safe to repeat.
 		#[pallet::call_index(29)]
-		#[pallet::weight((Weight::from_parts(10_000, 0), Pays::Yes))]
+		#[pallet::weight((10_000, Pays::No))]
 		pub fn create_referral_codes_for(
 			origin: OriginFor<T>,
 			users: Vec<T::AccountId>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			let who = ensure_signed(origin)?;
 
 			let allowed = WhitelistedCallers::<T>::get();
@@ -2384,7 +2372,7 @@ pub mod pallet {
 
 			Self::deposit_event(Event::ReferralCodesCreatedFor { created, skipped });
 
-			Ok(Pays::No.into())
+			Ok(())
 		}
 
 		/// Charge one closed hour of compute usage, for up to
@@ -2429,7 +2417,7 @@ pub mod pallet {
 				u32::try_from(rows.len()).unwrap_or(u32::MAX)
 			),
 			DispatchClass::Normal,
-			Pays::Yes
+			Pays::No
 		))]
 		pub fn submit_compute_usage(
 			origin: OriginFor<T>,
@@ -2466,7 +2454,7 @@ pub mod pallet {
 			}
 
 			Self::finish_compute_usage_submission(period, &summary);
-			Ok(Pays::No.into())
+			Ok(().into())
 		}
 
 		/// Root replaces the list of accounts allowed to call
@@ -2483,7 +2471,7 @@ pub mod pallet {
 		#[pallet::weight((
 			T::DbWeight::get().reads_writes(1, 1),
 			DispatchClass::Operational,
-			Pays::Yes
+			Pays::No
 		))]
 		pub fn set_compute_billing_authorities(
 			origin: OriginFor<T>,
@@ -2520,7 +2508,7 @@ pub mod pallet {
 				u32::try_from(accounts.len()).unwrap_or(u32::MAX)
 			),
 			DispatchClass::Normal,
-			Pays::Yes
+			Pays::No
 		))]
 		pub fn settle_compute_arrears(
 			origin: OriginFor<T>,
@@ -2558,7 +2546,7 @@ pub mod pallet {
 				}
 			}
 
-			Ok(Pays::No.into())
+			Ok(().into())
 		}
 
 		/// Root sets the compute charge caps, in credits: the most one account
@@ -2567,7 +2555,7 @@ pub mod pallet {
 		///
 		/// Both start at zero, which refuses every non-zero row.
 		#[pallet::call_index(40)]
-		#[pallet::weight((T::DbWeight::get().writes(2), DispatchClass::Operational, Pays::Yes))]
+		#[pallet::weight((T::DbWeight::get().writes(2), DispatchClass::Operational, Pays::No))]
 		pub fn set_compute_charge_caps(
 			origin: OriginFor<T>,
 			per_account_per_period: u128,
@@ -2610,7 +2598,7 @@ pub mod pallet {
 
 		/// Root opens or closes `buy_credits`.
 		#[pallet::call_index(42)]
-		#[pallet::weight((T::DbWeight::get().writes(1), DispatchClass::Operational, Pays::Yes))]
+		#[pallet::weight((T::DbWeight::get().writes(1), DispatchClass::Operational, Pays::No))]
 		pub fn sudo_set_buy_credits_enabled(origin: OriginFor<T>, enabled: bool) -> DispatchResult {
 			ensure_root(origin)?;
 			BuyCreditsEnabled::<T>::put(enabled);
@@ -2664,7 +2652,7 @@ pub mod pallet {
 				Pallet::<T>::widest_breakdown(rows),
 			),
 			DispatchClass::Normal,
-			Pays::Yes
+			Pays::No
 		))]
 		pub fn submit_usage_v2(
 			origin: OriginFor<T>,
@@ -2692,7 +2680,7 @@ pub mod pallet {
 			}
 
 			Self::finish_compute_usage_submission(period, &summary);
-			Ok(Pays::No.into())
+			Ok(().into())
 		}
 
 		/// Root sets (`Some`) or removes (`None`) the caps on one fee kind.
@@ -2706,7 +2694,7 @@ pub mod pallet {
 		#[pallet::weight((
 			<T as Config>::WeightInfo::set_fee_kind_caps(),
 			DispatchClass::Operational,
-			Pays::Yes
+			Pays::No
 		))]
 		pub fn set_fee_kind_caps(
 			origin: OriginFor<T>,
@@ -2752,13 +2740,13 @@ pub mod pallet {
 		#[pallet::weight((
 			T::DbWeight::get().reads_writes(2, 1),
 			DispatchClass::Operational,
-			Pays::Yes
+			Pays::No
 		))]
 		pub fn set_account_charge_cap(
 			origin: OriginFor<T>,
 			who: T::AccountId,
 			cap: Option<u128>,
-		) -> DispatchResultWithPostInfo {
+		) -> DispatchResult {
 			let by = ensure_signed_or_root(origin)?;
 			if let Some(admin) = &by {
 				ensure!(ChargeCapAdmins::<T>::get().contains(admin), Error::<T>::NotChargeCapAdmin);
@@ -2774,7 +2762,7 @@ pub mod pallet {
 				None => AccountChargeCapOverride::<T>::remove(&who),
 			}
 			Self::deposit_event(Event::AccountChargeCapUpdated { who, cap, by });
-			Ok(Pays::No.into())
+			Ok(())
 		}
 
 		/// Root replaces the list of accounts allowed to call
@@ -2788,7 +2776,7 @@ pub mod pallet {
 		#[pallet::weight((
 			T::DbWeight::get().reads_writes(1, 1),
 			DispatchClass::Operational,
-			Pays::Yes
+			Pays::No
 		))]
 		pub fn set_charge_cap_admins(
 			origin: OriginFor<T>,
@@ -2819,7 +2807,7 @@ pub mod pallet {
 		/// and folding them together would make every rotation restate — and
 		/// risk resetting — the limit.
 		#[pallet::call_index(47)]
-		#[pallet::weight((T::DbWeight::get().writes(1), DispatchClass::Operational, Pays::Yes))]
+		#[pallet::weight((T::DbWeight::get().writes(1), DispatchClass::Operational, Pays::No))]
 		pub fn set_max_account_charge_cap_override(
 			origin: OriginFor<T>,
 			max: u128,
