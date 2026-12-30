@@ -48,11 +48,11 @@ impl ProofOf {
 pub type PqPublicKey = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ PK_LEN as u32 }>>;
 pub type PqSignature = frame_support::BoundedVec<u8, frame_support::traits::ConstU32<{ SIG_LEN as u32 }>>;
 
-/// ML-DSA-65 (`fips204` 0.5.0) verification cost on the testnet validator, in the node's Wasm
+/// ML-DSA-65 (`fips204`) verification cost on the testnet validator, in the node's Wasm
 /// engine. The base is the benchmarked `force_set_pq_key` (weights.rs, 2026-12-15): one public-key
 /// decode plus one verify of a short message, the same path as [`Pallet::verify_tx`]. (The #93
 /// spike measured 511.6 µs for the verify alone, without the key decode.) The per-byte term is
-/// the spike's: 10.49 ns per signed byte.
+/// the spike's: 10.49 ns per signed byte. Both were measured on 0.5.0, not re-measured on 0.5.2.
 pub const VERIFY_BASE_PS: u64 = 913_000_000;
 pub const VERIFY_PER_BYTE_PS: u64 = 10_490;
 
