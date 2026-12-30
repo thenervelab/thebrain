@@ -284,6 +284,7 @@ pub struct RunFullParams {
 	pub rpc_config: RpcConfig,
 	pub debug_output: Option<std::path::PathBuf>,
 	pub auto_insert_keys: bool,
+	pub pq_auto_bind: bool,
 	pub sealing: Sealing,
 }
 
@@ -314,6 +315,7 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 		rpc_config,
 		debug_output: _,
 		auto_insert_keys,
+		pq_auto_bind: _,
 		sealing,
 	}: RunFullParams,
 ) -> Result<TaskManager, ServiceError> {

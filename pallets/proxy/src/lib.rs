@@ -95,6 +95,22 @@ pub struct Announcement<AccountId, Hash, BlockNumber> {
 	height: BlockNumber,
 }
 
+/// Whether `delegate` may act for `real` through this pallet (Hippius addition).
+pub trait DelegateCheck<AccountId> {
+	fn can_act_for(delegate: &AccountId, real: &AccountId) -> bool;
+
+	/// Called when `create_pure` makes a pure account (which has no key). Hippius seals it so
+	/// no signature for it is ever accepted. At most one storage read and write (one
+	/// read and one write, added to `create_pure`'s weight).
+	fn on_pure_created(_pure: &AccountId) {}
+}
+
+impl<AccountId> DelegateCheck<AccountId> for () {
+	fn can_act_for(_: &AccountId, _: &AccountId) -> bool {
+		true
+	}
+}
+
 #[frame_support::pallet]
 pub mod pallet {
 	use super::{DispatchResult, *};
@@ -159,6 +175,11 @@ pub mod pallet {
 		#[pallet::constant]
 		type MaxPending: Get<u32>;
 
+		/// Decides whether `delegate` may act for `real` when a proxy is used (`proxy`,
+		/// `proxy_announced`). Hippius uses it so a classical delegate can't act for an account
+		/// that has bound a post-quantum key. `()` allows everything (upstream behaviour).
+		type DelegateCheck: DelegateCheck<Self::AccountId>;
+
 		/// The type of hash used for hashing the call.
 		type CallHasher: Hash;
 
@@ -196,6 +217,8 @@ pub mod pallet {
 			(T::WeightInfo::proxy(T::MaxProxies::get())
 				 // AccountData for inner call origin accountdata.
 				.saturating_add(T::DbWeight::get().reads_writes(1, 1))
+				// `DelegateCheck` (Hippius): up to two reads.
+				.saturating_add(T::DbWeight::get().reads(2))
 				.saturating_add(di.weight),
 			di.class)
 		})]
@@ -209,6 +232,7 @@ pub mod pallet {
 			let real = T::Lookup::lookup(real)?;
 			let def = Self::find_proxy(&real, &who, force_proxy_type)?;
 			ensure!(def.delay.is_zero(), Error::<T>::Unannounced);
+			ensure!(T::DelegateCheck::can_act_for(&who, &real), Error::<T>::DelegateNotPostQuantum);
 
 			Self::do_proxy(def, real, *call);
 
@@ -300,7 +324,9 @@ pub mod pallet {
 		///
 		/// Fails if there are insufficient funds to pay for deposit.
 		#[pallet::call_index(4)]
-		#[pallet::weight(T::WeightInfo::create_pure(T::MaxProxies::get()))]
+		// Plus `DelegateCheck::on_pure_created` (Hippius: seals the account, one read and write).
+		#[pallet::weight(T::WeightInfo::create_pure(T::MaxProxies::get())
+			.saturating_add(T::DbWeight::get().reads_writes(1, 1)))]
 		pub fn create_pure(
 			origin: OriginFor<T>,
 			proxy_type: T::ProxyType,
@@ -321,6 +347,7 @@ pub mod pallet {
 			T::Currency::reserve(&who, deposit)?;
 
 			Proxies::<T>::insert(&pure, (bounded_proxies, deposit));
+			T::DelegateCheck::on_pure_created(&pure);
 			Self::deposit_event(Event::PureCreated {
 				pure,
 				who,
@@ -498,6 +525,8 @@ pub mod pallet {
 			(T::WeightInfo::proxy_announced(T::MaxPending::get(), T::MaxProxies::get())
 				 // AccountData for inner call origin accountdata.
 				.saturating_add(T::DbWeight::get().reads_writes(1, 1))
+				// `DelegateCheck` (Hippius): up to two reads.
+				.saturating_add(T::DbWeight::get().reads(2))
 				.saturating_add(di.weight),
 			di.class)
 		})]
@@ -513,6 +542,10 @@ pub mod pallet {
 			ensure!(who == delegate, Error::<T>::NotProxy);
 			let real = T::Lookup::lookup(real)?;
 			let def = Self::find_proxy(&real, &delegate, force_proxy_type)?;
+			ensure!(
+				T::DelegateCheck::can_act_for(&delegate, &real),
+				Error::<T>::DelegateNotPostQuantum
+			);
 
 			let call_hash = T::CallHasher::hash_of(&call);
 			let now = system::Pallet::<T>::block_number();
@@ -578,6 +611,9 @@ pub mod pallet {
 		Unannounced,
 		/// Cannot add self as proxy.
 		NoSelfProxy,
+		/// The delegate may not act for this account: it has bound a post-quantum key and the
+		/// delegate has not.
+		DelegateNotPostQuantum,
 	}
 
 	/// The set of account proxies. Maps the account which has delegated to the accounts

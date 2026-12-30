@@ -126,6 +126,7 @@ sp-transaction-storage-proof = { workspace = true }
 hippius-primitives = { workspace = true, features = ["std"] }
 hippius-mainnet-runtime = { workspace = true, optional = true }
 futures-timer = { workspace = true }
+pallet-pq-keys = { workspace = true, features = ["std"] }
 # sygma-rpc = { workspace = true }
 # sygma-runtime-api = { workspace = true }
 

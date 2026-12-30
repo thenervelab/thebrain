@@ -10,6 +10,7 @@ mod benchmarking;
 mod cli;
 mod command;
 mod eth;
+mod pq_keys;
 mod rpc;
 mod utils;
 
