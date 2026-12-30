@@ -84,14 +84,13 @@ Use the following command to start the validator node:
   --chain testnet \
   --validator \
   --base-path /path/to/keypair \
-  --unsafe-rpc-external \
-  --rpc-cors all \
   --telemetry-url "wss://telemetry.polkadot.io/submit/ 1" \
   --offchain-worker Always \
   --pruning=archive
 ```
 
 - Replace `/path/to/keypair` with the actual path to your keypair folder.
+- Don't expose the validator's RPC (no `--rpc-external`, `--unsafe-rpc-external` or `--rpc-methods=Unsafe`). Unsafe RPC methods can read node-local offchain storage and change the keystore. Insert keys with `hippius key insert` instead.
 - The node identity will be logged in the terminal when the node starts. Keep this identity handy for registration.
 
 ### 8. Register Your Validator

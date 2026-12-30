@@ -39,7 +39,6 @@ CMD ["--base-path=/data", \
      "--chain=hippius", \
      "--offchain-worker=Always", \
      "--rpc-external", \
-     "--unsafe-rpc-external", \
      "--rpc-cors=all", \
      "--database=paritydb", \
      "--name=hippius-node", \

@@ -166,7 +166,6 @@ where
 	use rpc_node_metrics::{NodeMetricsApiServer, NodeMetricsImpl};
 	use rpc_system::{SystemInfoApiServer, SystemInfoImpl};
 	use rpc_trace::{Trace, TraceServer};
-	use rpc_weight::{WeightsInfoApiServer, WeightsInfoImpl};
 
 	#[cfg(feature = "txpool")]
 	use fc_rpc::{TxPool, TxPoolApiServer};
@@ -278,15 +277,6 @@ where
 		io.merge(DockerRegistryImpl::new(client.clone()).into_rpc())?;
 	}
 	io.merge(NodeMetricsImpl::new(client.clone(), deny_unsafe).into_rpc())?;
-
-	// Get the keystore
-	io.merge(
-		WeightsInfoImpl::new(
-			client.clone(),
-			deps.keystore.clone(), // Assuming keystore is part of deps
-		)
-		.into_rpc(),
-	)?;
 
 	io.merge(Web3::new(client.clone()).into_rpc())?;
 

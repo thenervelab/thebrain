@@ -85,7 +85,7 @@
 
           [Service]
           User={{ ansible_user }}
-          ExecStart={{ playbook_dir }}/target/release/hippius --chain testnet --validator --unsafe-rpc-external --rpc-cors all --telemetry-url "wss://telemetry.polkadot.io/submit/ 1" --offchain-worker Always --pruning=archive
+          ExecStart={{ playbook_dir }}/target/release/hippius --chain testnet --validator --telemetry-url "wss://telemetry.polkadot.io/submit/ 1" --offchain-worker Always --pruning=archive
           Restart=always
           RestartSec=10
 
