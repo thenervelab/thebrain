@@ -33,6 +33,7 @@ use pallet_evm_precompile_verify_bls381_signature::Bls381Precompile;
 use pallet_evm_precompile_verify_ecdsa_secp256k1_signature::EcdsaSecp256k1Precompile;
 use pallet_evm_precompile_verify_ecdsa_secp256r1_signature::EcdsaSecp256r1Precompile;
 use pallet_evm_precompile_verify_ecdsa_stark_signature::EcdsaStarkPrecompile;
+use pallet_evm_precompile_verify_mldsa65_signature::MlDsa65Precompile;
 // use pallet_evm_precompile_verify_schnorr_signatures::*;
 use pallet_evm_precompile_vesting::VestingPrecompile;
 use pallet_evm_precompileset_assets_erc20::Erc20AssetsPrecompileSet;
@@ -238,6 +239,8 @@ pub type HipiusPrecompilesAt<R> = (
 		AccountProfilePrecompile<R>,
 		(CallableByContract, CallableByPrecompile),
 	>,
+	// Post-quantum signature verification (ML-DSA-65, FIPS 204).
+	PrecompileAt<AddressU64<2087>, MlDsa65Precompile<R>, (CallableByContract, CallableByPrecompile)>,
 );
 pub type HipiusPrecompiles<R> = PrecompileSetBuilder<
 	R,
