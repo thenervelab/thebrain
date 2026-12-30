@@ -25,7 +25,7 @@ derive_more = { workspace = true, features = ["full"] }
 parity-scale-codec = { workspace = true, features = ["max-encoded-len"] }
 scale-info = { workspace = true }
 serde = { workspace = true }
-fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
+fips204 = { version = "=0.5.2", default-features = false, features = ["ml-dsa-65"] }
 
 precompile-utils = { workspace = true, features = ["std", "testing"] }
 

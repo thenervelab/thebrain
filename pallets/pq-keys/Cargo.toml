@@ -17,7 +17,7 @@ sp-core = { workspace = true }
 hex = { workspace = true }
 log = { workspace = true }
 frame-benchmarking = { optional = true, workspace = true }
-fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65"] }
+fips204 = { version = "=0.5.2", default-features = false, features = ["ml-dsa-65"] }
 # Wallet / node key derivation (std only): the v2 PQ root from the mnemonic's entropy.
 bip39 = { package = "parity-bip39", version = "2.0.1", default-features = false, features = ["alloc"], optional = true }
 pbkdf2 = { version = "0.12.2", default-features = false, features = ["hmac"], optional = true }

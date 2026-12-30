@@ -20,7 +20,7 @@ frame-system = { workspace = true, features = ["std"] }
 sp-core = { workspace = true, features = ["std"] }
 sp-runtime = { workspace = true, features = ["std"] }
 codec = { workspace = true, features = ["std"] }
-fips204 = { version = "=0.5.0", default-features = false, features = ["ml-dsa-65", "default-rng"] }
+fips204 = { version = "=0.5.2", default-features = false, features = ["ml-dsa-65", "default-rng"] }
 clap = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 jsonrpsee = { workspace = true, features = ["http-client"] }
